@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from . import activity, db, gamify, grader, i18n, llm, scheduler
 from .config import Settings
 from .i18n import count, tr
-from .generator import DEMO_QUESTIONS
+from .generator import demo_questions
 from .scanner import MaterialScanner
 from .ui.dashboard import Dashboard
 from .ui.toll_window import TollContext, TollWindow
@@ -83,11 +83,18 @@ class Controller(QObject):
         self.dashboard.raise_()
         self.dashboard.activateWindow()
 
-    def _seed_demo(self) -> None:
-        if db.question_count() == 0 and not db.material_by_path(DEMO_PATH):
-            material_id = db.start_material(DEMO_PATH, "Demo", "Demo questions", 0)
-            n = db.add_questions(material_id, "Demo", DEMO_QUESTIONS)
-            db.finish_material(material_id, "ready", n, "demo")
+    def _seed_demo(self, replace: bool = False) -> None:
+        """Demo questions in the interface language; replace=True swaps them after a language change."""
+        existing = db.material_by_path(DEMO_PATH)
+        if replace and existing:
+            db.delete_material(existing["id"])
+        elif db.question_count() > 0 or existing:
+            return
+        lang = i18n.current()
+        subject, title = ("Демо", "Демо-питання") if lang == "uk" else ("Demo", "Demo questions")
+        material_id = db.start_material(DEMO_PATH, subject, title, 0)
+        n = db.add_questions(material_id, subject, demo_questions(lang))
+        db.finish_material(material_id, "ready", n, "demo")
 
     # ------------------------------------------------------------ tolls
 
@@ -168,6 +175,7 @@ class Controller(QObject):
             self.scanner.scan()
         if language_changed:
             i18n.set_language(new_language)
+            self._seed_demo(replace=True)
             # rebuild after the Save click returns: the old window must not be deleted inside its own handler
             QTimer.singleShot(0, self._rebuild_ui)
         self.refresh()
