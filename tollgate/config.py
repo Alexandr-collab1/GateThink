@@ -1,0 +1,98 @@
+"""Paths and user settings (stored as JSON in the app data folder)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from . import APP_NAME
+
+# Address of your Tollgate server (see SERVER.md). Put it here before building the
+# app for testers, so they only have to type their access code.
+DEFAULT_SERVER_URL = ""
+
+DEFAULT_TRIGGERS = [
+    "youtube",
+    "reddit",
+    "tiktok",
+    "instagram",
+    "facebook",
+    "twitter",
+    "x.com",
+    "netflix",
+    "twitch",
+    "steam",
+]
+
+
+def app_dir() -> Path:
+    """Folder for the database and settings, per platform."""
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    path = base / APP_NAME.lower()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def db_path() -> Path:
+    return app_dir() / "tollgate.db"
+
+
+def settings_path() -> Path:
+    return app_dir() / "settings.json"
+
+
+@dataclass
+class Settings:
+    study_folder: str = str(Path.home() / "Study")
+    triggers: list[str] = field(default_factory=lambda: list(DEFAULT_TRIGGERS))
+    daily_limit: int = 15            # max tolls per day
+    cooldown_minutes: int = 10       # free time after a toll before the next one
+    timer_seconds: int = 30          # answer within this time for a speed bonus
+    skips_per_day: int = 3
+    choice_ratio: float = 0.5        # share of new questions that are 4-option tests
+    questions_per_chunk: int = 6     # questions generated per ~6000 characters of material
+    use_local_ai: bool = True        # free questions through Ollama when it is installed
+    local_model: str = "qwen3.5:2b-q4_K_M"
+    ollama_url: str = "http://localhost:11434"
+    model: str = "claude-opus-5-5"   # only used with your own Claude API key or a Tollgate server
+    api_key: str = ""                # optional; otherwise ANTHROPIC_API_KEY / `ant auth login`
+    server_url: str = DEFAULT_SERVER_URL   # Tollgate server for testers without their own key
+    access_code: str = ""            # tester's code for that server, e.g. TG-ABCD-EFGH
+    paused_until: float = 0.0        # unix time; tolls are off until then
+
+    @classmethod
+    def load(cls) -> "Settings":
+        path = settings_path()
+        if not path.exists():
+            settings = cls()
+            settings.save()
+            return settings
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        known = {f.name for f in fields(cls)}
+        settings = cls(**{k: v for k, v in data.items() if k in known})
+        if not settings.server_url:
+            settings.server_url = DEFAULT_SERVER_URL
+        return settings
+
+    def save(self) -> None:
+        path = settings_path()
+        path.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)  # may hold an API key
+        except OSError:
+            pass
+
+    @property
+    def study_path(self) -> Path:
+        return Path(self.study_folder).expanduser()

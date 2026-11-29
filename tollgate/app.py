@@ -1,0 +1,258 @@
+"""Wires everything together: settings, database, folder scanner, window watcher, toll and dashboard."""
+
+from __future__ import annotations
+
+import logging
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+from PySide6.QtCore import QObject, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+from . import activity, db, gamify, grader, llm, scheduler
+from .config import Settings
+from .generator import DEMO_QUESTIONS
+from .scanner import MaterialScanner
+from .ui.dashboard import Dashboard
+from .ui.toll_window import TollContext, TollWindow
+from .ui.tray import Tray
+
+log = logging.getLogger(__name__)
+
+DEMO_PATH = "demo://tollgate"
+
+
+class Controller(QObject):
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self.app = app
+        self.settings = Settings.load()
+        self.settings.study_path.mkdir(parents=True, exist_ok=True)
+        db.init()
+        self._seed_demo()
+
+        self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="grader")
+        self.toll: TollWindow | None = None
+        self.last_toll_at = db.last_review_time()   # so a restart does not reset the free time
+
+        self.dashboard = Dashboard(self)
+        self.tray = Tray(self) if QSystemTrayIcon.isSystemTrayAvailable() else None
+        if self.tray:
+            self.tray.show()
+        app.setQuitOnLastWindowClosed(self.tray is None)
+
+        self.scanner = MaterialScanner(self.settings)
+        self.scanner.material_done.connect(self._material_done)
+        self.scanner.material_failed.connect(self._material_failed)
+        self.scanner.changed.connect(self.refresh)
+
+        self.activity = activity.ActivityWatcher(self.settings)
+        self.activity.distraction.connect(self.on_distraction)
+
+        self._clock = QTimer(self)          # keeps "due" counts and the pause state fresh
+        self._clock.timeout.connect(self.refresh)
+        self._clock.start(60_000)
+
+    # ------------------------------------------------------------ lifecycle
+
+    def start(self, show_dashboard: bool = True) -> None:
+        self.scanner.start()
+        self.activity.start()
+        self.refresh()
+        if show_dashboard or not self.tray:
+            self.show_dashboard()
+
+    def quit(self) -> None:
+        self.activity.stop()
+        self.scanner.stop()
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        if self.tray:
+            self.tray.hide()
+        self.app.quit()
+
+    def keep_running_in_tray(self) -> bool:
+        return self.tray is not None
+
+    def show_dashboard(self) -> None:
+        self.refresh()
+        self.dashboard.show()
+        self.dashboard.raise_()
+        self.dashboard.activateWindow()
+
+    def _seed_demo(self) -> None:
+        if db.question_count() == 0 and not db.material_by_path(DEMO_PATH):
+            material_id = db.start_material(DEMO_PATH, "Demo", "Demo questions", 0)
+            n = db.add_questions(material_id, "Demo", DEMO_QUESTIONS)
+            db.finish_material(material_id, "ready", n, "demo")
+
+    # ------------------------------------------------------------ tolls
+
+    def _toll_allowed(self, now: float) -> bool:
+        if self.toll is not None:
+            return False
+        if self.settings.paused_until > now:
+            return False
+        if now - self.last_toll_at < self.settings.cooldown_minutes * 60:
+            return False
+        return db.day_summary()["tolls"] < self.settings.daily_limit
+
+    def on_distraction(self, trigger: str, title: str) -> None:
+        now = time.time()
+        if self._toll_allowed(now):
+            log.info("Toll for %r (%s)", trigger, title)
+            self.show_toll(trigger, force=False)
+
+    def ask_now(self) -> None:
+        if self.toll is None:
+            self.show_toll(None, force=True)
+
+    def show_toll(self, trigger: str | None, force: bool) -> None:
+        question = db.next_question(force=force)
+        if question is None:
+            if force and self.tray:
+                self.tray.notify("Tollgate", "No questions yet. Add study files to your folder.")
+            return
+        today = db.day_summary()
+        ctx = TollContext(
+            trigger=trigger,
+            level=gamify.level_for(db.total_xp()),
+            streak=gamify.streak(db.answered_per_day(400)),
+            tolls_today=today["tolls"],
+            skips_left=max(0, self.settings.skips_per_day - today["skipped"]),
+            timer_seconds=self.settings.timer_seconds,
+            unlock_minutes=self.settings.cooldown_minutes,
+        )
+        settings = replace(self.settings)  # snapshot for the worker thread
+        self.toll = TollWindow(question, ctx, lambda q, a: grader.grade_text(q, a, settings), self.executor)
+        self.toll.finished.connect(lambda result, q=question: self._toll_finished(q, result))
+        self.toll.present()
+
+    def _toll_finished(self, question, result: dict) -> None:
+        now = time.time()
+        scheduler.review(question, result["verdict"], now)
+        db.update_schedule(question)
+        db.add_review(question.id, result["verdict"], result["xp"], result["user_answer"],
+                      result["seconds"], result["trigger"], now)
+        self.last_toll_at = now
+        # The signal comes from inside the window's own click handler: let Qt delete it
+        # later instead of dropping the last Python reference here (that would free it mid-call).
+        finished_window, self.toll = self.toll, None
+        if finished_window is not None:
+            finished_window.deleteLater()
+            self._retired_toll = finished_window
+        self.refresh()
+
+    # ------------------------------------------------------------ actions
+
+    def toggle_pause(self) -> None:
+        if self.settings.paused_until > time.time():
+            self.settings.paused_until = 0.0
+        else:
+            self.settings.paused_until = time.time() + 3600
+        self.settings.save()
+        self.refresh()
+
+    def update_settings(self, **values) -> None:
+        folder_changed = values.get("study_folder") != self.settings.study_folder
+        for key, value in values.items():
+            setattr(self.settings, key, value)
+        self.settings.save()
+        self.settings.study_path.mkdir(parents=True, exist_ok=True)
+        if folder_changed:
+            self.scanner.scan()
+        self.refresh()
+
+    def _upgrade_when_ai_appears(self, mode: str) -> None:
+        """When AI becomes available (Ollama started, code or key added), redo files that got built-in questions."""
+        previous, self._last_mode = getattr(self, "_last_mode", mode), mode
+        if previous == "offline" and mode != "offline":
+            redo = [row for row in db.list_materials() if row["generator"] == "offline"]
+            for row in redo:
+                db.delete_material(row["id"])
+            if redo:
+                log.info("AI is available now (%s): regenerating %d files", mode, len(redo))
+                self.scanner.scan()
+
+    def open_study_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.settings.study_path)))
+
+    def rescan(self) -> None:
+        self.scanner.scan()
+
+    def regenerate(self, material_id: int) -> None:
+        self.scanner.regenerate(material_id)
+
+    def remove_demo(self) -> None:
+        row = db.material_by_path(DEMO_PATH)
+        if row:
+            db.delete_material(row["id"])
+        self.refresh()
+
+    def _material_done(self, title: str, n: int, generator: str) -> None:
+        if self.tray and n:
+            by = {"claude": "Claude", "local AI": "local AI"}.get(generator, "built-in generator")
+            self.tray.notify("New questions", f"{title}: {n} questions ({by})")
+
+    def _material_failed(self, title: str, error: str) -> None:
+        if self.tray:
+            self.tray.notify("Tollgate", f"{title}: {error}")
+
+    # ------------------------------------------------------------ dashboard data
+
+    def snapshot(self) -> dict:
+        now = time.time()
+        per_day = db.answered_per_day(400)
+        subjects: dict[str, dict] = {}
+        for row in db.all_questions_for_subject_stats():
+            s = subjects.setdefault(row["subject"], {"name": row["subject"], "questions": 0, "recall": 0.0, "due": 0})
+            s["questions"] += 1
+            s["recall"] += scheduler.recall_probability(row["interval_days"], row["last_review_at"], now)
+        with db.connect() as conn:
+            for row in conn.execute("SELECT subject, COUNT(*) AS n FROM questions WHERE suspended = 0 "
+                                    "AND due_at <= ? GROUP BY subject", (now,)):
+                if row["subject"] in subjects:
+                    subjects[row["subject"]]["due"] = row["n"]
+        subject_list = sorted(
+            ({**s, "mastery": s["recall"] / s["questions"] if s["questions"] else 0.0} for s in subjects.values()),
+            key=lambda s: s["name"].casefold(),
+        )
+
+        mode = llm.mode(self.settings)
+        questions_by = {
+            "direct": f"Claude ({self.settings.model}), your own API key",
+            "server": f"Claude via the Tollgate server, access code {self.settings.access_code[-4:]}",
+            "local": f"free local AI ({self.settings.local_model}) — your files stay on this computer",
+            "offline": "built-in generator — for better questions turn on free local AI in Settings",
+        }[mode]
+        n_files = len(self.scanner.files())
+        top = db.top_trigger_today()
+        lines = [
+            f"Study folder: {self.settings.study_folder} ({n_files} file{'' if n_files == 1 else 's'})",
+            f"Questions by: {questions_by}",
+            f"Tolls appear on: {', '.join(self.settings.triggers)}",
+            "Window detection: on" if activity.detection_supported()
+            else "Window detection: not available on this system yet — use “Ask me now”",
+        ]
+        if top:
+            lines.append(f"Most tolls today: {top[0]} ({top[1]})")
+        return {
+            "level": gamify.level_for(db.total_xp()),
+            "streak": gamify.streak(per_day),
+            "today": db.day_summary(),
+            "due": db.due_count(now),
+            "daily_limit": self.settings.daily_limit,
+            "heat": per_day,
+            "total_answered": db.total_answered(),
+            "subjects": subject_list,
+            "paused_until": self.settings.paused_until,
+            "status_lines": lines,
+            "folder": self.settings.study_folder,
+        }
+
+    def refresh(self) -> None:
+        self._upgrade_when_ai_appears(llm.mode(self.settings))
+        if self.tray:
+            self.tray.set_paused(self.settings.paused_until > time.time())
+        self.dashboard.refresh(self.snapshot(), db.list_materials())

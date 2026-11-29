@@ -1,0 +1,31 @@
+# Builds Tollgate for Windows and Linux. Run it from the Actions tab ("Run workflow")
+# or by pushing a tag like v0.1.0. The zips appear under the run's "Artifacts".
+name: Build Tollgate
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Run tests
+        run: python -m unittest tests.test_core
+      - name: Build
+        run: python packaging/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tollgate-${{ matrix.os }}
+          path: dist/*.zip
