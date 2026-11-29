@@ -7,10 +7,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QVBoxLayout, QWidget)
 
-from .. import llm, local_ai
+from .. import i18n, llm, local_ai
+from ..i18n import tr
 from .widgets import Card, label
 
 if TYPE_CHECKING:
@@ -44,11 +45,11 @@ def local_ai_message(settings) -> str:
     s = local_ai.status(settings, fresh=True)
     model = settings.local_model.strip()
     if not s["running"]:
-        return ("✗ Ollama is not running. Install it for free from ollama.com (or start it), then run:\n"
-                f"ollama pull {model}")
+        return tr("✗ Ollama is not running. Install it for free from ollama.com (or start it), then run:\nollama pull {model}",
+                  model=model)
     if not s["model_ready"]:
-        return f"✗ Ollama is running, but the model is not downloaded yet. Run:\nollama pull {model}"
-    return f"✓ Local AI is ready ({model}). Questions are made on this computer, for free."
+        return tr("✗ Ollama is running, but the model is not downloaded yet. Run:\nollama pull {model}", model=model)
+    return tr("✓ Local AI is ready ({model}). Questions are made on this computer, for free.", model=model)
 
 
 class SettingsPage(QWidget):
@@ -61,27 +62,38 @@ class SettingsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 8, 32, 32)
         root.setSpacing(14)
-        root.addWidget(label("Settings", display=True, size=22))
+        root.addWidget(label(tr("Settings"), display=True, size=22))
+
+        # ---- interface language
+        lang = Card(spacing=12, padding=24)
+        form = _form()
+        self.language = QComboBox()
+        for code, name in i18n.LANGUAGES.items():
+            self.language.addItem(name, code)
+        self.language.setMinimumWidth(220)
+        form.addRow(label(tr("Interface language"), "Muted"), self.language)
+        lang.body.addLayout(form)
+        root.addWidget(lang)
 
         # ---- free local AI
         ai = Card(spacing=12, padding=24)
-        ai.body.addWidget(label("Free AI questions (Ollama)", display=True, size=17))
-        ai.body.addWidget(label("Ollama runs a small AI model on your own computer: no account, no payment, and your "
-                                "files never leave the computer. Without it Tollgate still works, with simpler "
-                                "questions made from the definitions in your files.", "Muted", 13, wrap=True))
+        ai.body.addWidget(label(tr("Free AI questions (Ollama)"), display=True, size=17))
+        ai.body.addWidget(label(tr("Ollama runs a small AI model on your own computer: no account, no payment, and your files never "
+                                   "leave the computer. Without it Tollgate still works, with simpler questions made "
+                                   "from the definitions in your files."), "Muted", 13, wrap=True))
         form = _form()
-        self.use_local = QCheckBox("Use local AI when it is available")
-        form.addRow(label("Local AI", "Muted"), self.use_local)
+        self.use_local = QCheckBox(tr("Use local AI when it is available"))
+        form.addRow(label(tr("Local AI"), "Muted"), self.use_local)
         self.local_model = QLineEdit()
-        check_ai = _button("Check")
+        check_ai = _button(tr("Check"))
         check_ai.clicked.connect(self._check_local_ai)
-        self.download = _button("Download model")
+        self.download = _button(tr("Download model"))
         self.download.clicked.connect(self._download_model)
         row = QHBoxLayout()
         row.addWidget(self.local_model, 1)
         row.addWidget(check_ai)
         row.addWidget(self.download)
-        form.addRow(label("Model", "Muted"), row)
+        form.addRow(label(tr("Model"), "Muted"), row)
         self.ai_status = label("", "Muted", 13, wrap=True)
         self.ai_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addRow(QLabel(""), self.ai_status)
@@ -92,59 +104,59 @@ class SettingsPage(QWidget):
         main = Card(spacing=12, padding=24)
         form = _form()
         self.folder = QLineEdit()
-        browse = _button("Browse")
+        browse = _button(tr("Browse"))
         browse.clicked.connect(self._browse)
         row = QHBoxLayout()
         row.addWidget(self.folder, 1)
         row.addWidget(browse)
-        form.addRow(label("Study folder", "Muted"), row)
+        form.addRow(label(tr("Study folder"), "Muted"), row)
         self.triggers = QLineEdit()
-        self.triggers.setToolTip("Words in a window title that start a toll, separated by commas")
-        form.addRow(label("Tolls appear on", "Muted"), self.triggers)
+        self.triggers.setToolTip(tr("Words in a window title that start a toll, separated by commas"))
+        form.addRow(label(tr("Tolls appear on"), "Muted"), self.triggers)
         self.daily_limit = _spin(1, 200)
-        form.addRow(label("Tolls per day, at most", "Muted"), self.daily_limit)
-        self.cooldown = _spin(1, 240, " min")
-        form.addRow(label("Free time after a toll", "Muted"), self.cooldown)
-        self.timer = _spin(5, 180, " s")
-        form.addRow(label("Speed-bonus timer", "Muted"), self.timer)
+        form.addRow(label(tr("Tolls per day, at most"), "Muted"), self.daily_limit)
+        self.cooldown = _spin(1, 240, tr(" min"))
+        form.addRow(label(tr("Free time after a toll"), "Muted"), self.cooldown)
+        self.timer = _spin(5, 180, tr(" s"))
+        form.addRow(label(tr("Speed-bonus timer"), "Muted"), self.timer)
         self.skips = _spin(0, 50)
-        form.addRow(label("Skips per day", "Muted"), self.skips)
+        form.addRow(label(tr("Skips per day"), "Muted"), self.skips)
         self.choice_ratio = _spin(0, 100, " %")
-        form.addRow(label("4-option tests among new questions", "Muted"), self.choice_ratio)
+        form.addRow(label(tr("4-option tests among new questions"), "Muted"), self.choice_ratio)
         self.per_chunk = _spin(1, 30)
-        form.addRow(label("Questions per ~6000 characters", "Muted"), self.per_chunk)
+        form.addRow(label(tr("Questions per ~6000 characters"), "Muted"), self.per_chunk)
         main.body.addLayout(form)
         root.addWidget(main)
 
         # ---- optional paid Claude
         paid = Card(spacing=12, padding=24)
-        paid.body.addWidget(label("Optional: Claude (paid)", display=True, size=17))
-        paid.body.addWidget(label("Only if you have a Claude API key or an access code for a Tollgate server. "
-                                  "Leave empty to stay free.", "Muted", 13, wrap=True))
+        paid.body.addWidget(label(tr("Optional: Claude (paid)"), display=True, size=17))
+        paid.body.addWidget(label(tr("Only if you have a Claude API key or an access code for a Tollgate server. "
+                                     "Leave empty to stay free."), "Muted", 13, wrap=True))
         form = _form()
         self.access_code = QLineEdit()
         self.access_code.setPlaceholderText("TG-XXXX-XXXX")
-        check_code = _button("Check code")
+        check_code = _button(tr("Check code"))
         check_code.clicked.connect(self._check_code)
         row = QHBoxLayout()
         row.addWidget(self.access_code, 1)
         row.addWidget(check_code)
-        form.addRow(label("Access code", "Muted"), row)
+        form.addRow(label(tr("Access code"), "Muted"), row)
         self.code_status = label("", "Muted", 13, wrap=True)
         form.addRow(QLabel(""), self.code_status)
         self.server_url = QLineEdit()
         self.server_url.setPlaceholderText("https://…")
-        form.addRow(label("Tollgate server", "Muted"), self.server_url)
+        form.addRow(label(tr("Tollgate server"), "Muted"), self.server_url)
         self.api_key = QLineEdit()
         self.api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow(label("Own Claude API key", "Muted"), self.api_key)
+        form.addRow(label(tr("Own Claude API key"), "Muted"), self.api_key)
         self.model = QLineEdit()
-        form.addRow(label("Claude model", "Muted"), self.model)
+        form.addRow(label(tr("Claude model"), "Muted"), self.model)
         paid.body.addLayout(form)
         root.addWidget(paid)
 
         self.saved = label("", "Accent")
-        save = _button("Save settings", primary=True)
+        save = _button(tr("Save settings"), primary=True)
         save.clicked.connect(self._save)
         bottom = QHBoxLayout()
         bottom.addWidget(self.saved)
@@ -168,7 +180,7 @@ class SettingsPage(QWidget):
             self.folder.setText(path)
 
     def _in_background(self, target: QLabel, work) -> None:
-        target.setText("Checking…")
+        target.setText(tr("Checking…"))
         future = self.c.executor.submit(work)
         future.add_done_callback(lambda f: self._message.emit(
             target, f.result() if not f.exception() else f"✗ {f.exception()}"))
@@ -181,14 +193,14 @@ class SettingsPage(QWidget):
     def _download_model(self) -> None:
         settings = replace(self.c.settings, local_model=self.local_model.text().strip())
         self.download.setEnabled(False)
-        self.ai_status.setText("Starting the download…")
+        self.ai_status.setText(tr("Starting the download…"))
 
         def work() -> str:
             try:
                 local_ai.pull(settings, lambda text: self._message.emit(self.ai_status, text))
                 return local_ai_message(settings)
             except local_ai.LocalAIError as e:
-                return f"✗ {e}. Install Ollama for free from ollama.com, start it, then try again."
+                return tr("✗ {error}. Install Ollama for free from ollama.com, start it, then try again.", error=e)
 
         def done(future) -> None:
             self._message.emit(self.ai_status, future.result() if not future.exception() else f"✗ {future.exception()}")
@@ -200,7 +212,7 @@ class SettingsPage(QWidget):
         settings = replace(self.c.settings, access_code=self.access_code.text().strip(),
                            server_url=self.server_url.text().strip(), api_key="")
         if not settings.access_code or not settings.server_url:
-            self.code_status.setText("Enter the access code and the server address first.")
+            self.code_status.setText(tr("Enter the access code and the server address first."))
             return
 
         def work() -> str:
@@ -209,12 +221,13 @@ class SettingsPage(QWidget):
             except llm.LLMError as e:
                 return f"✗ {e}"
             until = datetime.fromtimestamp(left["expires_at"]).strftime("%d.%m.%Y")
-            return f"✓ Code works · {left['files']} file parts and {left['checks']} answer checks left · until {until}"
+            return tr("✓ Code works · {files} file parts and {checks} answer checks left · until {until}", files=left["files"], checks=left["checks"], until=until)
 
         self._in_background(self.code_status, work)
 
     def load(self) -> None:
         s = self.c.settings
+        self.language.setCurrentIndex(max(0, self.language.findData(s.ui_language or i18n.current())))
         self.use_local.setChecked(s.use_local_ai)
         self.local_model.setText(s.local_model)
         self.folder.setText(s.study_folder)
@@ -234,6 +247,7 @@ class SettingsPage(QWidget):
 
     def _save(self) -> None:
         self.c.update_settings(
+            ui_language=self.language.currentData(),
             use_local_ai=self.use_local.isChecked(),
             local_model=self.local_model.text().strip() or "qwen3.5:2b-q4_K_M",
             study_folder=self.folder.text().strip() or self.c.settings.study_folder,
@@ -249,4 +263,4 @@ class SettingsPage(QWidget):
             api_key=self.api_key.text().strip(),
             model=self.model.text().strip() or "claude-opus-5-5",
         )
-        self.saved.setText("Saved")
+        self.saved.setText(tr("Saved"))

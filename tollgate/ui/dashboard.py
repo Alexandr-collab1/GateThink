@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QGridLayout, QHB
                                QMainWindow, QPushButton, QScrollArea, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ..i18n import count, tr
 from . import icons
 from .settings_page import SettingsPage
 from .widgets import Card, Heatmap, clear_layout, heat_legend, icon_label, label, progress
@@ -56,7 +57,7 @@ class HomePage(QWidget):
         cards.setSpacing(16)
 
         level = Card()
-        level.body.addWidget(label("Level", "Muted", 13))
+        level.body.addWidget(label(tr("Level"), "Muted", 13))
         self.level_number = label("1", display=True, size=40, bold=True)
         self.level_title = label("Novice", size=15, bold=True)
         level.body.addLayout(self._baseline(self.level_number, self.level_title))
@@ -67,7 +68,7 @@ class HomePage(QWidget):
         cards.addWidget(level, 1)
 
         streak = Card()
-        streak.body.addWidget(label("Streak", "Muted", 13))
+        streak.body.addWidget(label(tr("Streak"), "Muted", 13))
         self.streak_value = label("0 days", display=True, size=40, bold=True)
         row = QHBoxLayout()
         row.setSpacing(10)
@@ -80,7 +81,7 @@ class HomePage(QWidget):
         cards.addWidget(streak, 1)
 
         today = Card()
-        today.body.addWidget(label("Today", "Muted", 13))
+        today.body.addWidget(label(tr("Today"), "Muted", 13))
         self.today_value = label("0", display=True, size=40, bold=True)
         self.today_sub = label("answered", "Muted", 15)
         today.body.addLayout(self._baseline(self.today_value, self.today_sub))
@@ -95,7 +96,7 @@ class HomePage(QWidget):
         middle.setSpacing(16)
         heat = Card(spacing=14)
         head = QHBoxLayout()
-        head.addWidget(label("Last 12 weeks", display=True, size=18))
+        head.addWidget(label(tr("Last 12 weeks"), display=True, size=18))
         head.addStretch(1)
         self.total_label = label("", "Muted", 13)
         head.addWidget(self.total_label)
@@ -106,16 +107,16 @@ class HomePage(QWidget):
         middle.addWidget(heat, 3)
 
         status = Card(spacing=10)
-        status.body.addWidget(label("STATUS", "Eyebrow"))
+        status.body.addWidget(label(tr("STATUS"), "Eyebrow"))
         self.status_state = label("", display=True, size=20)
         status.body.addWidget(self.status_state)
         self.status_lines = label("", "Muted", 13, wrap=True)
         status.body.addWidget(self.status_lines)
         status.body.addStretch(1)
         buttons = QHBoxLayout()
-        ask = _primary("Ask me now")
+        ask = _primary(tr("Ask me now"))
         ask.clicked.connect(self.c.ask_now)
-        self.pause_btn = _ghost("Pause 1 h")
+        self.pause_btn = _ghost(tr("Pause 1 h"))
         self.pause_btn.clicked.connect(self.c.toggle_pause)
         buttons.addWidget(ask)
         buttons.addWidget(self.pause_btn)
@@ -124,7 +125,7 @@ class HomePage(QWidget):
         middle.addWidget(status, 2)
         root.addLayout(middle)
 
-        root.addWidget(label("Subjects", display=True, size=18))
+        root.addWidget(label(tr("Subjects"), display=True, size=18))
         self.subjects = QGridLayout()
         self.subjects.setSpacing(12)
         root.addLayout(self.subjects)
@@ -142,49 +143,49 @@ class HomePage(QWidget):
     def refresh(self, s: dict) -> None:
         lvl = s["level"]
         self.level_number.setText(str(lvl.number))
-        self.level_title.setText(lvl.title)
+        self.level_title.setText(tr(lvl.title))
         self.level_bar.setValue(int(lvl.progress * 1000))
-        self.level_hint.setText(f"{lvl.xp} / {lvl.ceiling} XP to Level {lvl.number + 1}")
+        self.level_hint.setText(tr("{xp} / {ceiling} XP to Level {next}", xp=lvl.xp, ceiling=lvl.ceiling, next=lvl.number + 1))
 
-        self.streak_value.setText(f"{s['streak']} day" + ("" if s["streak"] == 1 else "s"))
+        self.streak_value.setText(count(s["streak"], "day"))
         if s["today"]["answered"]:
-            self.streak_hint.setText("Done for today. Keep it going tomorrow.")
+            self.streak_hint.setText(tr("Done for today. Keep it going tomorrow."))
         elif s["streak"]:
-            self.streak_hint.setText("Answer 1 question today to keep it.")
+            self.streak_hint.setText(tr("Answer 1 question today to keep it."))
         else:
-            self.streak_hint.setText("Answer a question to start a streak.")
+            self.streak_hint.setText(tr("Answer a question to start a streak."))
 
         today = s["today"]
         self.today_value.setText(str(today["answered"]))
-        self.today_sub.setText(f"answered · {today['skipped']} skipped")
+        self.today_sub.setText(tr("answered · {n} skipped", n=today["skipped"]))
         self.today_bar.setValue(int(min(1.0, today["tolls"] / max(1, s["daily_limit"])) * 1000))
-        self.today_hint.setText(f"{s['due']} questions waiting · limit {s['daily_limit']} tolls a day")
+        self.today_hint.setText(tr("{due} questions waiting · limit {limit} tolls a day", due=s["due"], limit=s["daily_limit"]))
 
-        self.total_label.setText(f"{s['total_answered']} questions answered")
+        self.total_label.setText(tr("{n} questions answered", n=s["total_answered"]))
         self.heatmap.set_counts(s["heat"])
 
         if s["paused_until"] > time.time():
             until = datetime.fromtimestamp(s["paused_until"]).strftime("%H:%M")
-            self.status_state.setText(f"Paused until {until}")
-            self.pause_btn.setText("Resume")
+            self.status_state.setText(tr("Paused until {time}", time=until))
+            self.pause_btn.setText(tr("Resume"))
         else:
-            self.status_state.setText("Tolls are on")
-            self.pause_btn.setText("Pause 1 h")
+            self.status_state.setText(tr("Tolls are on"))
+            self.pause_btn.setText(tr("Pause 1 h"))
         self.status_lines.setText("\n".join(s["status_lines"]))
 
         clear_layout(self.subjects)
         if not s["subjects"]:
-            self.subjects.addWidget(label("Put PDF, PPTX or DOCX files into your study folder. "
-                                          "Each subfolder becomes a subject.", "Muted", 14, wrap=True), 0, 0)
+            self.subjects.addWidget(label(tr("Put PDF, PPTX or DOCX files into your study folder. Each subfolder becomes a subject."),
+                                          "Muted", 14, wrap=True), 0, 0)
         for i, subj in enumerate(s["subjects"]):
             card = Card(spacing=8, padding=16)
             card.body.addWidget(label(subj["name"], size=15, bold=True))
-            card.body.addWidget(label(f"{subj['questions']} questions · {subj['due']} due", "Muted", 13))
+            card.body.addWidget(label(tr("{questions} questions · {due} due", questions=subj["questions"], due=subj["due"]), "Muted", 13))
             row = QHBoxLayout()
             row.addWidget(progress(subj["mastery"]), 1)
             row.addWidget(label(f"{round(subj['mastery'] * 100)}%", display=True, size=15, bold=True))
             card.body.addLayout(row)
-            card.body.addWidget(label("mastery", "Muted", 12))
+            card.body.addWidget(label(tr("mastery"), "Muted", 12))
             self.subjects.addWidget(card, i // 3, i % 3)
 
 
@@ -200,10 +201,9 @@ class MaterialsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 8, 32, 32)
         root.setSpacing(14)
-        root.addWidget(label("Materials", display=True, size=22))
-        root.addWidget(label("Put PDF, PPTX, DOCX, TXT or MD files into your study folder. Each subfolder is a "
-                             "subject, for example Study/Biology/lecture-4.pdf. New files are picked up within "
-                             "a minute.", "Muted", 14, wrap=True))
+        root.addWidget(label(tr("Materials"), display=True, size=22))
+        root.addWidget(label(tr("Put PDF, PPTX, DOCX, TXT or MD files into your study folder. Each subfolder is a subject, for example "
+                                "Study/Biology/lecture-4.pdf. New files are picked up within a minute."), "Muted", 14, wrap=True))
 
         actions = QHBoxLayout()
         self.folder_label = label("", "Chip")
@@ -211,13 +211,13 @@ class MaterialsPage(QWidget):
         actions.addStretch(1)
         for text, slot in [("Open folder", self.c.open_study_folder), ("Rescan now", self.c.rescan),
                            ("Regenerate selected", self._regenerate), ("Remove demo questions", self.c.remove_demo)]:
-            button = _ghost(text)
+            button = _ghost(tr(text))
             button.clicked.connect(slot)
             actions.addWidget(button)
         root.addLayout(actions)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.setHorizontalHeaderLabels([tr(c) for c in self.COLUMNS])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -232,8 +232,8 @@ class MaterialsPage(QWidget):
         self.folder_label.setText(folder)
         self.table.setRowCount(len(materials))
         for r, m in enumerate(materials):
-            status = m["status"] if not m["error"] else f"{m['status']}: {m['error']}"
-            values = [m["title"], m["subject"], str(m["n_questions"]), m["generator"] or "—", status,
+            status = tr(m["status"]) if not m["error"] else f"{tr(m['status'])}: {m['error']}"
+            values = [m["title"], m["subject"], str(m["n_questions"]), tr(m["generator"]) if m["generator"] else "—", status,
                       datetime.fromtimestamp(m["added_at"]).strftime("%d.%m.%Y %H:%M")]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -275,17 +275,17 @@ class Dashboard(QMainWindow):
         self.settings_page = SettingsPage(controller)
         for i, (name, page) in enumerate([("Home", self.home), ("Materials", self.materials),
                                           ("Settings", self.settings_page)]):
-            button = QPushButton(name)
+            button = QPushButton(tr(name))
             button.setObjectName("Nav")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.nav.addButton(button, i)
             header.addWidget(button)
-            self.stack.addWidget(_scroll(page) if page is self.home else page)
+            self.stack.addWidget(page if page is self.materials else _scroll(page))
         self.nav.button(0).setChecked(True)
         self.nav.idClicked.connect(self._go)
         header.addStretch(1)
-        ask = _primary("Ask me now")
+        ask = _primary(tr("Ask me now"))
         ask.clicked.connect(controller.ask_now)
         header.addWidget(ask)
         root.addLayout(header)

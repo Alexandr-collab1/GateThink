@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from ..i18n import tr
 from . import icons
 
 if TYPE_CHECKING:
@@ -19,13 +21,13 @@ class Tray(QSystemTrayIcon):
         self.c = controller
         self.setToolTip("Tollgate")
         menu = QMenu()
-        self.open_action = QAction("Open Tollgate", menu)
+        self.open_action = QAction(tr("Open Tollgate"), menu)
         self.open_action.triggered.connect(controller.show_dashboard)
-        self.ask_action = QAction("Ask me now", menu)
+        self.ask_action = QAction(tr("Ask me now"), menu)
         self.ask_action.triggered.connect(controller.ask_now)
-        self.pause_action = QAction("Pause for 1 hour", menu)
+        self.pause_action = QAction(tr("Pause for 1 hour"), menu)
         self.pause_action.triggered.connect(controller.toggle_pause)
-        quit_action = QAction("Quit", menu)
+        self.quit_action = quit_action = QAction(tr("Quit"), menu)
         quit_action.triggered.connect(controller.quit)
         for action in (self.open_action, self.ask_action, self.pause_action):
             menu.addAction(action)
@@ -39,8 +41,14 @@ class Tray(QSystemTrayIcon):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.c.show_dashboard()
 
+    def retranslate(self) -> None:
+        self.open_action.setText(tr("Open Tollgate"))
+        self.ask_action.setText(tr("Ask me now"))
+        self.quit_action.setText(tr("Quit"))
+        self.set_paused(self.c.settings.paused_until > time.time())
+
     def set_paused(self, paused: bool) -> None:
-        self.pause_action.setText("Resume tolls" if paused else "Pause for 1 hour")
+        self.pause_action.setText(tr("Resume tolls") if paused else tr("Pause for 1 hour"))
 
     def notify(self, title: str, message: str) -> None:
         if self.supportsMessages():

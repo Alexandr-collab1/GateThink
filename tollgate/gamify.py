@@ -7,8 +7,8 @@ from datetime import date, timedelta
 
 XP_CORRECT = 10
 XP_FAST_BONUS = 5
-XP_PARTIAL = 5
-XP_WRONG = 2      # trying still counts
+XP_PARTIAL = 0   # XP only for a correct answer
+XP_WRONG = 0
 XP_SKIP = -5
 
 TITLES = ["Novice", "Learner", "Apprentice", "Student", "Scholar", "Expert", "Master", "Sage", "Legend"]

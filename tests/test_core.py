@@ -82,7 +82,8 @@ class GamifyTests(unittest.TestCase):
 
     def test_xp(self):
         self.assertEqual(gamify.xp_for("correct", fast=True), 15)
-        self.assertEqual(gamify.xp_for("wrong", fast=True), 2)
+        self.assertEqual(gamify.xp_for("wrong", fast=True), 0)
+        self.assertEqual(gamify.xp_for("partial", fast=True), 0)
         self.assertLess(gamify.xp_for("skipped", fast=False), 0)
 
 

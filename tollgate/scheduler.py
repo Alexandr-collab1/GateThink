@@ -58,9 +58,9 @@ def recall_probability(interval_days: float, last_review_at: float | None, now: 
 
 
 def describe_interval(seconds: float) -> str:
+    from .i18n import count, tr
     if seconds < 3600:
-        return f"{max(1, round(seconds / 60))} min"
+        return tr("{n} min", n=max(1, round(seconds / 60)))
     if seconds < DAY:
-        return f"{round(seconds / 3600)} h"
-    days = round(seconds / DAY)
-    return "1 day" if days == 1 else f"{days} days"
+        return tr("{n} h", n=round(seconds / 3600))
+    return count(round(seconds / DAY), "day")

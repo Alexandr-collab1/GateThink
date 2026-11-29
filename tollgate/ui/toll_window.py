@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEd
                                QVBoxLayout, QWidget)
 
 from .. import gamify, scheduler
+from ..i18n import count, tr
 from ..db import Question
 from ..grader import Grade, grade_choice
 from . import icons, theme
@@ -125,9 +126,9 @@ class TollWindow(QWidget):
         meta = QHBoxLayout()
         meta.setSpacing(12)
         meta.addStretch(1)
-        badge = label("TOLL", "TollBadge")
+        badge = label(tr("TOLL"), "TollBadge")
         meta.addWidget(badge)
-        kind = label("CHOOSE ONE" if self.q.kind == "choice" else "WRITE THE ANSWER", "KindBadge")
+        kind = label(tr("CHOOSE ONE") if self.q.kind == "choice" else tr("WRITE THE ANSWER"), "KindBadge")
         meta.addWidget(kind)
         if self.q.source:
             meta.addWidget(label(self.q.source, "Muted", 14))
@@ -144,7 +145,7 @@ class TollWindow(QWidget):
         timer_row.addStretch(1)
         self.timer_bar = progress(1.0, thin=True)
         self.timer_bar.setMaximumWidth(560)
-        self.timer_label = label(f"{self.ctx.timer_seconds} s · speed bonus", "Muted", 13)
+        self.timer_label = label(tr("{s} s · speed bonus", s=self.ctx.timer_seconds), "Muted", 13)
         self.timer_label.setMinimumWidth(130)
         timer_row.addWidget(self.timer_bar, 1)
         timer_row.addWidget(self.timer_label)
@@ -156,7 +157,7 @@ class TollWindow(QWidget):
         else:
             self._build_text()
 
-        self.checking = label("Checking your answer…", "Muted", 15)
+        self.checking = label(tr("Checking your answer…"), "Muted", 15)
         self.checking.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.checking.hide()
         self.column.addWidget(self.checking)
@@ -165,7 +166,7 @@ class TollWindow(QWidget):
         self.result_title = label(display=True, size=22, bold=True)
         self.result_detail = label(wrap=True, size=16)
         self.result_note = label("", "Muted", 14, wrap=True)
-        self.continue_btn = QPushButton("Continue")
+        self.continue_btn = QPushButton(tr("Continue"))
         self.continue_btn.setObjectName("Primary")
         self.continue_btn.setMinimumHeight(46)
         self.continue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -182,17 +183,17 @@ class TollWindow(QWidget):
     def _build_text(self) -> None:
         self.input = QLineEdit()
         self.input.setObjectName("AnswerInput")
-        self.input.setPlaceholderText("Type your answer and press Enter")
+        self.input.setPlaceholderText(tr("Type your answer and press Enter"))
         self.input.setMinimumHeight(62)
         self.input.returnPressed.connect(self._check_text)
         self.column.addWidget(self.input)
 
         buttons = QHBoxLayout()
-        self.dont_know = QPushButton("I don’t know")
+        self.dont_know = QPushButton(tr("I don’t know"))
         self.dont_know.setObjectName("Ghost")
         self.dont_know.setMinimumHeight(46)
         self.dont_know.clicked.connect(lambda: self._submit_text(""))
-        self.check_btn = QPushButton("Check  ⏎")
+        self.check_btn = QPushButton(tr("Check  ⏎"))
         self.check_btn.setObjectName("Primary")
         self.check_btn.setMinimumHeight(46)
         self.check_btn.setMinimumWidth(150)
@@ -213,7 +214,7 @@ class TollWindow(QWidget):
             grid.addWidget(button, i // 2, i % 2)
             self.options.append(button)
         self.column.addLayout(grid)
-        hint = label("Click an option or press A–D", "Dim", 13)
+        hint = label(tr("Click an option or press A–D"), "Dim", 13)
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.column.addWidget(hint)
 
@@ -226,10 +227,10 @@ class TollWindow(QWidget):
         layout.setSpacing(10)
         name = nice_name(self.ctx.trigger)
         layout.addWidget(icon_label(icons.lock()))
-        layout.addWidget(label(f"{name} is locked until you answer" if name else "Quick question", "Muted", 14))
+        layout.addWidget(label(tr("{name} is locked until you answer", name=name) if name else tr("Quick question"), "Muted", 14))
         layout.addStretch(1)
         lvl = self.ctx.level
-        layout.addWidget(label(f"Level {lvl.number}", display=True, size=14))
+        layout.addWidget(label(tr("Level {n}", n=lvl.number), display=True, size=14))
         bar_xp = progress(lvl.progress, thin=True)
         bar_xp.setFixedWidth(140)
         layout.addWidget(bar_xp)
@@ -244,15 +245,14 @@ class TollWindow(QWidget):
         layout.setContentsMargins(32, 0, 32, 0)
         layout.setSpacing(10)
         layout.addWidget(icon_label(icons.flame()))
-        streak = f"{self.ctx.streak}-day streak" if self.ctx.streak else "Start a streak today"
+        streak = tr("Streak: {days}", days=count(self.ctx.streak, "day")) if self.ctx.streak else tr("Start a streak today")
         layout.addWidget(label(streak, "Warn", 14))
         layout.addSpacing(16)
-        n = self.ctx.tolls_today
-        layout.addWidget(label(f"Today: {n} toll{'' if n == 1 else 's'}", "Muted", 14))
+        layout.addWidget(label(tr("Today: {tolls}", tolls=count(self.ctx.tolls_today, "toll")), "Muted", 14))
         layout.addStretch(1)
         self.skip_cost = abs(gamify.XP_SKIP) * (1 if self.ctx.skips_left > 0 else 2)
-        text = (f"Skip — costs {self.skip_cost} XP · {self.ctx.skips_left} left today" if self.ctx.skips_left > 0
-                else f"Skip anyway — costs {self.skip_cost} XP")
+        text = (tr("Skip — costs {cost} XP · {left} left today", cost=self.skip_cost, left=self.ctx.skips_left)
+                if self.ctx.skips_left > 0 else tr("Skip anyway — costs {cost} XP", cost=self.skip_cost))
         self.skip_btn = QPushButton(text)
         self.skip_btn.setObjectName("Ghost")
         self.skip_btn.setMinimumHeight(44)
@@ -284,10 +284,10 @@ class TollWindow(QWidget):
         left = max(0.0, self.ctx.timer_seconds - self._seconds())
         self.timer_bar.setValue(int(left / max(1, self.ctx.timer_seconds) * 1000))
         if left <= 0:
-            self.timer_label.setText("No speed bonus")
+            self.timer_label.setText(tr("No speed bonus"))
             self._ticker.stop()
         else:
-            self.timer_label.setText(f"{int(left) + 1} s · speed bonus")
+            self.timer_label.setText(tr("{s} s · speed bonus", s=int(left) + 1))
 
     def _check_text(self) -> None:
         if self._result is None and self.input.isEnabled():
@@ -308,7 +308,7 @@ class TollWindow(QWidget):
 
     def _deliver(self, future) -> None:
         """Runs on the worker thread; hands the grade to the UI thread."""
-        grade = future.result() if not future.exception() else Grade("wrong", "Could not check the answer.", "local")
+        grade = future.result() if not future.exception() else Grade("wrong", tr("Could not check the answer."), "local")
         try:
             self._graded.emit(grade)
         except RuntimeError:
@@ -320,7 +320,7 @@ class TollWindow(QWidget):
         self.checking.hide()
         detail = grade.feedback
         if not detail and grade.verdict != "correct":
-            detail = f"Answer: {self.q.answer}"
+            detail = tr("Answer: {answer}", answer=self.q.answer)
         self._show_result(grade.verdict, self._answer, self._elapsed, detail)
 
     def _pick(self, index: int) -> None:
@@ -337,7 +337,7 @@ class TollWindow(QWidget):
                 button.set_state("dim")
             button.setEnabled(False)
         self.skip_btn.setEnabled(False)
-        detail = "" if grade.verdict == "correct" else f"Answer: {LETTERS[self.q.correct_index]} — {self.q.answer}"
+        detail = "" if grade.verdict == "correct" else tr("Answer: {answer}", answer=f"{LETTERS[self.q.correct_index]} — {self.q.answer}")
         self._show_result(grade.verdict, self.q.options[index], self._seconds(), detail)
 
     def _show_result(self, verdict: str, user_answer: str, seconds: float, detail: str) -> None:
@@ -345,8 +345,11 @@ class TollWindow(QWidget):
         xp = gamify.xp_for(verdict, fast)
         titles = {"correct": ("Correct", "Accent"), "partial": ("Almost", "Warn"), "wrong": ("Not this time", "Warn")}
         title, style = titles[verdict]
-        bonus = " · speed bonus" if fast else ""
-        self.result_title.setText(f"{title} · +{xp} XP{bonus}")
+        if xp > 0:
+            bonus = f" · {tr('speed bonus')}" if fast else ""
+            self.result_title.setText(f"{tr(title)} · +{xp} XP{bonus}")
+        else:   # XP only for correct answers
+            self.result_title.setText(f"{tr(title)} · {tr('no XP')}")
         self.result_title.setObjectName(style)
         theme.repolish(self.result_title)
 
@@ -359,8 +362,8 @@ class TollWindow(QWidget):
         preview = scheduler.review(copy.copy(self.q), verdict)
         next_in = scheduler.describe_interval(preview.due_at - (preview.last_review_at or 0))
         name = nice_name(self.ctx.trigger)
-        unlock = f"{name} is open for {self.ctx.unlock_minutes} min. " if name else ""
-        self.result_note.setText(f"{unlock}Next review in {next_in}.")
+        unlock = tr("{name} is open for {minutes} min. ", name=name, minutes=self.ctx.unlock_minutes) if name else ""
+        self.result_note.setText(unlock + tr("Next review in {when}.", when=next_in))
 
         self._result = {"verdict": verdict, "user_answer": user_answer, "seconds": round(seconds, 1),
                         "xp": xp, "trigger": self.ctx.trigger}

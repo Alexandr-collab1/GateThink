@@ -8,6 +8,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
+from ..i18n import tr
 from . import theme
 
 
@@ -125,13 +126,13 @@ def heat_legend() -> QWidget:
     layout = QHBoxLayout(holder)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(6)
-    layout.addWidget(label("Less", "Muted", 12))
+    layout.addWidget(label(tr("Less"), "Muted", 12))
     for color in theme.HEAT:
         swatch = QLabel()
         swatch.setFixedSize(12, 12)
         swatch.setStyleSheet(f"background: {color}; border-radius: 3px;")
         layout.addWidget(swatch)
-    layout.addWidget(label("More", "Muted", 12))
+    layout.addWidget(label(tr("More"), "Muted", 12))
     layout.addStretch(1)
     return holder
 

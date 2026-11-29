@@ -51,6 +51,7 @@ def settings_path() -> Path:
 
 @dataclass
 class Settings:
+    ui_language: str = ""            # "en" or "uk"; empty = from the system language
     study_folder: str = str(Path.home() / "Study")
     triggers: list[str] = field(default_factory=lambda: list(DEFAULT_TRIGGERS))
     daily_limit: int = 15            # max tolls per day

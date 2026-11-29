@@ -12,6 +12,7 @@ import time
 import httpx2
 
 from .config import Settings
+from .i18n import tr
 
 _cache: dict[tuple[str, str], tuple[float, dict]] = {}
 _cache_lock = threading.Lock()
@@ -70,7 +71,8 @@ def pull(settings: Settings, progress) -> None:
                     raise LocalAIError(event["error"])
                 total, done = event.get("total"), event.get("completed")
                 if total and done:
-                    progress(f"Downloading {model}: {done / 2**20:.0f} / {total / 2**20:.0f} MB ({done / total:.0%})")
+                    progress(tr("Downloading {model}: {done} / {total} MB ({percent})", model=model,
+                                done=f"{done / 2**20:.0f}", total=f"{total / 2**20:.0f}", percent=f"{done / total:.0%}"))
                 else:
                     progress(f"{event.get('status', 'working')}…")
     except httpx2.HTTPError as e:
@@ -79,7 +81,7 @@ def pull(settings: Settings, progress) -> None:
         raise LocalAIError("Unexpected reply from Ollama") from e
     with _cache_lock:
         _cache.clear()
-    progress(f"✓ {model} is downloaded. Local AI is ready.")
+    progress(tr("✓ {model} is downloaded. Local AI is ready.", model=model))
 
 
 def chat_json(settings: Settings, system: str, user: str, schema: dict, timeout: float,

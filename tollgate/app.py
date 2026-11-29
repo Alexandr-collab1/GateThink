@@ -11,8 +11,9 @@ from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from . import activity, db, gamify, grader, llm, scheduler
+from . import activity, db, gamify, grader, i18n, llm, scheduler
 from .config import Settings
+from .i18n import count, tr
 from .generator import DEMO_QUESTIONS
 from .scanner import MaterialScanner
 from .ui.dashboard import Dashboard
@@ -29,6 +30,7 @@ class Controller(QObject):
         super().__init__()
         self.app = app
         self.settings = Settings.load()
+        i18n.set_language(self.settings.ui_language or i18n.system_default())
         self.settings.study_path.mkdir(parents=True, exist_ok=True)
         db.init()
         self._seed_demo()
@@ -112,7 +114,7 @@ class Controller(QObject):
         question = db.next_question(force=force)
         if question is None:
             if force and self.tray:
-                self.tray.notify("Tollgate", "No questions yet. Add study files to your folder.")
+                self.tray.notify("Tollgate", tr("No questions yet. Add study files to your folder."))
             return
         today = db.day_summary()
         ctx = TollContext(
@@ -156,13 +158,33 @@ class Controller(QObject):
 
     def update_settings(self, **values) -> None:
         folder_changed = values.get("study_folder") != self.settings.study_folder
+        new_language = values.get("ui_language")
+        language_changed = bool(new_language) and new_language != i18n.current()
         for key, value in values.items():
             setattr(self.settings, key, value)
         self.settings.save()
         self.settings.study_path.mkdir(parents=True, exist_ok=True)
         if folder_changed:
             self.scanner.scan()
+        if language_changed:
+            i18n.set_language(new_language)
+            # rebuild after the Save click returns: the old window must not be deleted inside its own handler
+            QTimer.singleShot(0, self._rebuild_ui)
         self.refresh()
+
+    def _rebuild_ui(self) -> None:
+        old = self.dashboard
+        self.dashboard = Dashboard(self)
+        self.dashboard.resize(old.size())
+        self.dashboard.nav.button(2).click()
+        self.dashboard.settings_page.saved.setText(tr("Saved"))
+        if self.tray:
+            self.tray.retranslate()
+        self.dashboard.show()
+        old.hide()
+        # Keep the old window alive (hidden): its background checks may still report back to it.
+        # Language changes are rare, so the memory cost is negligible.
+        self._retired_dashboards = getattr(self, "_retired_dashboards", []) + [old]
 
     def _upgrade_when_ai_appears(self, mode: str) -> None:
         """When AI becomes available (Ollama started, code or key added), redo files that got built-in questions."""
@@ -192,8 +214,9 @@ class Controller(QObject):
 
     def _material_done(self, title: str, n: int, generator: str) -> None:
         if self.tray and n:
-            by = {"claude": "Claude", "local AI": "local AI"}.get(generator, "built-in generator")
-            self.tray.notify("New questions", f"{title}: {n} questions ({by})")
+            by = {"claude": "Claude", "local AI": tr("local AI")}.get(generator, tr("built-in generator"))
+            self.tray.notify(tr("New questions"), tr("{title}: {questions} ({by})", title=title,
+                                                      questions=count(n, "question"), by=by))
 
     def _material_failed(self, title: str, error: str) -> None:
         if self.tray:
@@ -221,22 +244,22 @@ class Controller(QObject):
 
         mode = llm.mode(self.settings)
         questions_by = {
-            "direct": f"Claude ({self.settings.model}), your own API key",
-            "server": f"Claude via the Tollgate server, access code {self.settings.access_code[-4:]}",
-            "local": f"free local AI ({self.settings.local_model}) — your files stay on this computer",
-            "offline": "built-in generator — for better questions turn on free local AI in Settings",
+            "direct": tr("Claude ({model}), your own API key", model=self.settings.model),
+            "server": tr("Claude via the Tollgate server, access code {code}", code=self.settings.access_code[-4:]),
+            "local": tr("free local AI ({model}) — your files stay on this computer", model=self.settings.local_model),
+            "offline": tr("built-in generator — for better questions turn on free local AI in Settings"),
         }[mode]
         n_files = len(self.scanner.files())
         top = db.top_trigger_today()
         lines = [
-            f"Study folder: {self.settings.study_folder} ({n_files} file{'' if n_files == 1 else 's'})",
-            f"Questions by: {questions_by}",
-            f"Tolls appear on: {', '.join(self.settings.triggers)}",
-            "Window detection: on" if activity.detection_supported()
-            else "Window detection: not available on this system yet — use “Ask me now”",
+            tr("Study folder: {folder} ({files})", folder=self.settings.study_folder, files=count(n_files, "file")),
+            tr("Questions by: {by}", by=questions_by),
+            tr("Tolls appear on: {sites}", sites=", ".join(self.settings.triggers)),
+            tr("Window detection: on") if activity.detection_supported()
+            else tr("Window detection: not available on this system yet — use “Ask me now”"),
         ]
         if top:
-            lines.append(f"Most tolls today: {top[0]} ({top[1]})")
+            lines.append(tr("Most tolls today: {site} ({n})", site=top[0], n=top[1]))
         return {
             "level": gamify.level_for(db.total_xp()),
             "streak": gamify.streak(per_day),
