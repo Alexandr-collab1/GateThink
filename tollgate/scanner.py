@@ -41,6 +41,7 @@ class MaterialScanner(QObject):
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scanner")
         self._busy: set[str] = set()
         self._lock = threading.Lock()
+        self._progress: dict[str, tuple[int, int]] = {}   # path -> (parts done, parts in total)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.scan)
 
@@ -87,6 +88,16 @@ class MaterialScanner(QObject):
                 self._busy.add(key)
             self._pool.submit(self._process, path, subject_for(path, root), mtime)
 
+    def progress(self) -> dict[str, tuple[int, int]]:
+        """Files the AI is working on right now: path -> (parts done, parts in total)."""
+        with self._lock:
+            return dict(self._progress)
+
+    def _report(self, path: Path, done: int, total: int) -> None:
+        with self._lock:
+            self._progress[str(path)] = (done, total)
+        self.changed.emit()
+
     def regenerate(self, material_id: int) -> None:
         for row in db.list_materials():
             if row["id"] == material_id and row["generator"] != "demo":
@@ -98,13 +109,15 @@ class MaterialScanner(QObject):
         title = path.name
         material_id = db.start_material(str(path), subject, title, mtime)
         self.material_started.emit(title)
+        self.changed.emit()   # show the file as "processing" right away, not only when it is done
         try:
             chunks = extract(path)
             if not chunks:
                 db.finish_material(material_id, "empty", error="No text found (scanned images are not supported yet)")
                 self.material_failed.emit(title, "no text found")
                 return
-            items, generator, note = generate(chunks, subject, title, self.settings)
+            items, generator, note = generate(chunks, subject, title, self.settings,
+                                              progress=lambda done, total: self._report(path, done, total))
             n = db.add_questions(material_id, subject, items)
             db.finish_material(material_id, "ready" if n else "empty", n, generator, error=note)
             self.material_done.emit(title, n, generator)
@@ -117,4 +130,5 @@ class MaterialScanner(QObject):
         finally:
             with self._lock:
                 self._busy.discard(str(path))
+                self._progress.pop(str(path), None)
             self.changed.emit()

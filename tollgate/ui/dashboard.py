@@ -175,8 +175,10 @@ class HomePage(QWidget):
 
         clear_layout(self.subjects)
         if not s["subjects"]:
-            self.subjects.addWidget(label(tr("Put PDF, PPTX or DOCX files into your study folder. Each subfolder becomes a subject."),
-                                          "Muted", 14, wrap=True), 0, 0)
+            hint = (tr("Your files are being turned into questions. Subjects appear here when they are ready.")
+                    if s.get("processing") else
+                    tr("Put PDF, PPTX or DOCX files into your study folder. Each subfolder becomes a subject."))
+            self.subjects.addWidget(label(hint, "Muted", 14, wrap=True), 0, 0)
         for i, subj in enumerate(s["subjects"]):
             card = Card(spacing=8, padding=16)
             card.body.addWidget(label(subj["name"], size=15, bold=True))
@@ -228,11 +230,14 @@ class MaterialsPage(QWidget):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         root.addWidget(self.table, 1)
 
-    def refresh(self, materials: list, folder: str) -> None:
+    def refresh(self, materials: list, folder: str, progress: dict | None = None) -> None:
         self.folder_label.setText(folder)
         self.table.setRowCount(len(materials))
         for r, m in enumerate(materials):
             status = tr(m["status"]) if not m["error"] else f"{tr(m['status'])}: {m['error']}"
+            if m["status"] == "processing" and progress and m["path"] in progress:
+                done, total = progress[m["path"]]
+                status = tr("processing: part {n} of {total}", n=done + 1, total=total)
             values = [m["title"], m["subject"], str(m["n_questions"]), tr(m["generator"]) if m["generator"] else "—", status,
                       datetime.fromtimestamp(m["added_at"]).strftime("%d.%m.%Y %H:%M")]
             for col, value in enumerate(values):
@@ -300,7 +305,7 @@ class Dashboard(QMainWindow):
 
     def refresh(self, snapshot: dict, materials: list) -> None:
         self.home.refresh(snapshot)
-        self.materials.refresh(materials, snapshot["folder"])
+        self.materials.refresh(materials, snapshot["folder"], snapshot.get("progress"))
 
     def closeEvent(self, event) -> None:
         if self.c.keep_running_in_tray():

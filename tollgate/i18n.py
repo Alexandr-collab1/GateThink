@@ -154,6 +154,13 @@ UK = {
         "Визначення вікон: на цій системі поки недоступне — користуйтеся «Запитай зараз»",
     "Most tolls today: {site} ({n})": "Найчастіше сьогодні: {site} ({n})",
     "No questions yet. Add study files to your folder.": "Питань ще немає. Додайте навчальні файли в папку.",
+    "Still making questions from {title}. They will appear when it is done.":
+        "Ще готую питання з {title}. Вони з'являться, щойно обробка завершиться.",
+    "Making questions from {title} (part {n} of {total})": "Готую питання з {title} (частина {n} з {total})",
+    "Making questions from {title}": "Готую питання з {title}",
+    "processing: part {n} of {total}": "обробка: частина {n} з {total}",
+    "Your files are being turned into questions. Subjects appear here when they are ready.":
+        "З ваших файлів зараз робляться питання. Предмети з'являться тут, щойно вони будуть готові.",
     "New questions": "Нові питання",
     "{title}: {questions} ({by})": "{title}: {questions} ({by})",
     "built-in generator": "вбудований генератор",

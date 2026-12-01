@@ -6,6 +6,7 @@ import logging
 import random
 import re
 from collections import Counter
+from typing import Callable
 
 from . import llm
 from .config import Settings
@@ -91,8 +92,12 @@ def _self_checked(settings: Settings, material: str, cards: list[dict]) -> list[
     return kept
 
 
-def generate(chunks: list[Chunk], subject: str, title: str, settings: Settings) -> tuple[list[dict], str, str | None]:
-    """Return (questions, generator name, note). The note says why AI was not used, if it failed."""
+def generate(chunks: list[Chunk], subject: str, title: str, settings: Settings,
+             progress: Callable[[int, int], None] | None = None) -> tuple[list[dict], str, str | None]:
+    """Return (questions, generator name, note). The note says why AI was not used, if it failed.
+
+    progress(done, total) is called before each part of the file goes to the AI.
+    """
     if not chunks:
         return [], "none", None
     note = None
@@ -100,7 +105,10 @@ def generate(chunks: list[Chunk], subject: str, title: str, settings: Settings) 
         try:
             items: list[dict] = []
             rng = random.Random(title)
-            for group in batches(chunks):
+            groups = batches(chunks)
+            for done, group in enumerate(groups):
+                if progress:
+                    progress(done, len(groups))
                 material = "\n\n".join(f"[{c.location}]\n{c.text}" for c in group)
                 lang = language(material)
                 local = llm.mode(settings) == "local"

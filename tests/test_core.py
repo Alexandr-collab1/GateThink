@@ -161,6 +161,16 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(item["options"][item["correct_index"]], item["answer"])
 
 
+    def test_generate_reports_each_part(self):
+        chunks = [extract.Chunk(f"page {i}", "Mitochondria make ATP. " * 200) for i in range(1, 4)]  # 3 parts
+        calls = []
+        with mock.patch.object(llm, "available", return_value=True), \
+             mock.patch.object(llm, "mode", return_value="direct"), \
+             mock.patch.object(llm, "generate_questions", return_value=[]):
+            generator.generate(chunks, "Bio", "a.pdf", Settings(), progress=lambda d, t: calls.append((d, t)))
+        self.assertEqual(calls, [(0, 3), (1, 3), (2, 3)])
+
+
 class ExtractTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=TMP))
@@ -234,6 +244,38 @@ class DatabaseTests(unittest.TestCase):
         same = db.start_material("/x/b.pdf", "Bio", "b.pdf", 2.0)
         self.assertEqual(mid, same)
         self.assertEqual(db.question_count(), 0)
+
+    def test_demo_does_not_come_back_while_own_files_are_processing(self):
+        from tollgate.app import DEMO_PATH, Controller
+        db.start_material("/x/notes.pdf", "Bio", "notes.pdf", 1.0)   # being processed: 0 questions so far
+        Controller._seed_demo(None)
+        self.assertIsNone(db.material_by_path(DEMO_PATH))
+        with db.connect() as conn:
+            conn.execute("DELETE FROM materials")
+        Controller._seed_demo(None)                                  # a fresh start still gets the demo
+        self.assertIsNotNone(db.material_by_path(DEMO_PATH))
+
+    def test_scanner_shows_the_file_and_its_progress_while_it_works(self):
+        from tollgate.scanner import MaterialScanner
+        folder = Path(tempfile.mkdtemp(prefix="tollgate-study-"))
+        path = folder / "Bio" / "notes.md"
+        path.parent.mkdir()
+        path.write_text(SAMPLE, encoding="utf-8")
+        scanner = MaterialScanner(Settings(study_folder=str(folder)))
+        seen = []
+
+        def fake_generate(chunks, subject, title, settings, progress=None):
+            progress(0, 2)
+            seen.append((db.material_by_path(str(path))["status"], scanner.progress()))
+            progress(1, 2)
+            return [{"kind": "text", "question": "Q", "answer": "A"}], "local AI", None
+
+        with mock.patch("tollgate.scanner.generate", side_effect=fake_generate):
+            scanner._process(path, "Bio", path.stat().st_mtime)
+        scanner.stop()
+        self.assertEqual(seen, [("processing", {str(path): (0, 2)})])
+        self.assertEqual(scanner.progress(), {})
+        self.assertEqual(db.material_by_path(str(path))["status"], "ready")
 
     def test_forget_missing_materials(self):
         db.start_material("/x/gone.pdf", "Bio", "gone.pdf", 1.0)

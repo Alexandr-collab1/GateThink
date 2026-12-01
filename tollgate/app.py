@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from . import activity, db, gamify, grader, i18n, llm, scheduler
 from .config import Settings
@@ -88,7 +88,8 @@ class Controller(QObject):
         existing = db.material_by_path(DEMO_PATH)
         if replace and existing:
             db.delete_material(existing["id"])
-        elif db.question_count() > 0 or existing:
+        elif db.question_count() > 0 or existing or db.list_materials():
+            # the user's own files exist (maybe still being processed): no demo, even if they have 0 questions yet
             return
         lang = i18n.current()
         subject, title = ("Демо", "Демо-питання") if lang == "uk" else ("Demo", "Demo questions")
@@ -120,8 +121,10 @@ class Controller(QObject):
     def show_toll(self, trigger: str | None, force: bool) -> None:
         question = db.next_question(force=force)
         if question is None:
-            if force and self.tray:
-                self.tray.notify("Tollgate", tr("No questions yet. Add study files to your folder."))
+            if force:
+                busy = [row["title"] for row in db.list_materials() if row["status"] == "processing"]
+                self._tell(tr("Still making questions from {title}. They will appear when it is done.", title=busy[0])
+                           if busy else tr("No questions yet. Add study files to your folder."))
             return
         today = db.day_summary()
         ctx = TollContext(
@@ -230,10 +233,31 @@ class Controller(QObject):
         if self.tray:
             self.tray.notify("Tollgate", f"{title}: {error}")
 
+    def _tell(self, message: str) -> None:
+        """A short message: a tray notification, or a dialog when there is no tray."""
+        if self.tray:
+            self.tray.notify("Tollgate", message)
+        else:
+            QMessageBox.information(self.dashboard, "Tollgate", message)
+
+    def _processing_lines(self, materials: list) -> list[str]:
+        """'Making questions from X (part 2 of 7)' for every file that is still being processed."""
+        progress = self.scanner.progress()
+        lines = []
+        for row in materials:
+            if row["status"] != "processing":
+                continue
+            done, total = progress.get(row["path"], (0, 0))
+            lines.append(tr("Making questions from {title} (part {n} of {total})", title=row["title"],
+                            n=done + 1, total=total) if total
+                         else tr("Making questions from {title}", title=row["title"]))
+        return lines
+
     # ------------------------------------------------------------ dashboard data
 
-    def snapshot(self) -> dict:
+    def snapshot(self, materials: list | None = None) -> dict:
         now = time.time()
+        materials = db.list_materials() if materials is None else materials
         per_day = db.answered_per_day(400)
         subjects: dict[str, dict] = {}
         for row in db.all_questions_for_subject_stats():
@@ -259,7 +283,9 @@ class Controller(QObject):
         }[mode]
         n_files = len(self.scanner.files())
         top = db.top_trigger_today()
+        processing = self._processing_lines(materials)
         lines = [
+            *processing,
             tr("Study folder: {folder} ({files})", folder=self.settings.study_folder, files=count(n_files, "file")),
             tr("Questions by: {by}", by=questions_by),
             tr("Tolls appear on: {sites}", sites=", ".join(self.settings.triggers)),
@@ -280,10 +306,13 @@ class Controller(QObject):
             "paused_until": self.settings.paused_until,
             "status_lines": lines,
             "folder": self.settings.study_folder,
+            "progress": self.scanner.progress(),
+            "processing": processing,
         }
 
     def refresh(self) -> None:
         self._upgrade_when_ai_appears(llm.mode(self.settings))
         if self.tray:
             self.tray.set_paused(self.settings.paused_until > time.time())
-        self.dashboard.refresh(self.snapshot(), db.list_materials())
+        materials = db.list_materials()
+        self.dashboard.refresh(self.snapshot(materials), materials)
