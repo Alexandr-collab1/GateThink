@@ -6,6 +6,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -53,6 +54,11 @@ class Controller(QObject):
         self.activity = activity.ActivityWatcher(self.settings)
         self.activity.distraction.connect(self.on_distraction)
 
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(150)
+        self._refresh_timer.timeout.connect(self.refresh_now)
+
         self._clock = QTimer(self)          # keeps "due" counts and the pause state fresh
         self._clock.timeout.connect(self.refresh)
         self._clock.start(60_000)
@@ -78,8 +84,8 @@ class Controller(QObject):
         return self.tray is not None
 
     def show_dashboard(self) -> None:
-        self.refresh()
         self.dashboard.show()
+        self.refresh_now()
         self.dashboard.raise_()
         self.dashboard.activateWindow()
 
@@ -106,7 +112,7 @@ class Controller(QObject):
             return False
         if now - self.last_toll_at < self.settings.cooldown_minutes * 60:
             return False
-        return db.day_summary()["tolls"] < self.settings.daily_limit
+        return self._today()["tolls"] < self.settings.daily_limit
 
     def on_distraction(self, trigger: str, title: str) -> None:
         now = time.time()
@@ -126,7 +132,7 @@ class Controller(QObject):
                 self._tell(tr("Still making questions from {title}. They will appear when it is done.", title=busy[0])
                            if busy else tr("No questions yet. Add study files to your folder."))
             return
-        today = db.day_summary()
+        today = self._today()
         ctx = TollContext(
             trigger=trigger,
             level=gamify.level_for(db.total_xp()),
@@ -148,6 +154,8 @@ class Controller(QObject):
         db.add_review(question.id, result["verdict"], result["xp"], result["user_answer"],
                       result["seconds"], result["trigger"], now)
         self.last_toll_at = now
+        if result["verdict"] == "correct" and question.material_id is not None:
+            self._new_questions_when_learned(question.material_id)
         # The signal comes from inside the window's own click handler: let Qt delete it
         # later instead of dropping the last Python reference here (that would free it mid-call).
         finished_window, self.toll = self.toll, None
@@ -157,6 +165,17 @@ class Controller(QObject):
         self.refresh()
 
     # ------------------------------------------------------------ actions
+
+    def _today(self) -> dict:
+        """Today's tolls since the last "Reset today" (the daily limit and free skips use this)."""
+        return db.day_summary(since=self.settings.day_reset_at)
+
+    def reset_today(self) -> None:
+        """Start the day's count again from 0: the daily limit and free skips are available again.
+        Answers, XP, streak and the heatmap are kept."""
+        self.settings.day_reset_at = time.time()
+        self.settings.save()
+        self.refresh()
 
     def toggle_pause(self) -> None:
         if self.settings.paused_until > time.time():
@@ -214,8 +233,45 @@ class Controller(QObject):
     def rescan(self) -> None:
         self.scanner.scan()
 
-    def regenerate(self, material_id: int) -> None:
+    def regenerate(self, material_ids: list[int]) -> None:
+        busy = [row["title"] for row in map(db.material_by_id, material_ids)
+                if row is not None and self.scanner.is_busy(row["path"])]
+        self.scanner.regenerate(material_ids)
+        if busy:
+            self._tell(tr("Still making questions from {title}. Try again when it is done.", title=", ".join(busy)))
+
+    def toggle_combined(self, material_id: int) -> None:
+        """Combine the files of this file's folder into one set of questions, or separate a combined folder again.
+
+        The files' current questions are replaced (XP and history stay)."""
+        row = db.material_by_id(material_id)
+        if row is None or row["generator"] == "demo":
+            return
+        path = Path(row["path"])
+        folders = list(self.settings.combined_folders)
+        if str(path) in folders:                      # a combined folder: separate it
+            folders.remove(str(path))
+            message = tr("{folder}: each file gets its own questions again.", folder=path.name)
+        else:
+            folders.append(str(path.parent))
+            message = tr("{folder}: making questions from all its files together.", folder=path.parent.name)
+        self.settings.combined_folders = folders
+        self.settings.save()
+        self.scanner.scan()
+        self.refresh()
+        self._tell(message)
+
+    def _new_questions_when_learned(self, material_id: int) -> None:
+        """The user answered enough of a file's questions correctly: replace them with new ones."""
+        if not db.wants_new_questions(material_id, self.settings.regenerate_after_correct):
+            return
+        row = db.material_by_id(material_id)
+        log.info("All %d questions of %s learned: making new ones", row["n_questions"], row["title"])
+        learned = db.learned_counts().get(material_id, 0)
+        # start first: without a tray _tell() is a dialog that waits for OK
         self.scanner.regenerate(material_id)
+        self._tell(tr("You know {title} well: {questions} answered correctly. Making new questions from it.",
+                      title=row["title"], questions=count(learned, "question")))
 
     def remove_demo(self) -> None:
         row = db.material_by_path(DEMO_PATH)
@@ -260,15 +316,13 @@ class Controller(QObject):
         materials = db.list_materials() if materials is None else materials
         per_day = db.answered_per_day(400)
         subjects: dict[str, dict] = {}
-        for row in db.all_questions_for_subject_stats():
+        due_total = 0
+        for row in db.all_questions_for_subject_stats(now):     # one query for mastery and due counts
             s = subjects.setdefault(row["subject"], {"name": row["subject"], "questions": 0, "recall": 0.0, "due": 0})
             s["questions"] += 1
+            s["due"] += row["due"]
+            due_total += row["due"]
             s["recall"] += scheduler.recall_probability(row["interval_days"], row["last_review_at"], now)
-        with db.connect() as conn:
-            for row in conn.execute("SELECT subject, COUNT(*) AS n FROM questions WHERE suspended = 0 "
-                                    "AND due_at <= ? GROUP BY subject", (now,)):
-                if row["subject"] in subjects:
-                    subjects[row["subject"]]["due"] = row["n"]
         subject_list = sorted(
             ({**s, "mastery": s["recall"] / s["questions"] if s["questions"] else 0.0} for s in subjects.values()),
             key=lambda s: s["name"].casefold(),
@@ -281,7 +335,7 @@ class Controller(QObject):
             "local": tr("free local AI ({model}) — your files stay on this computer", model=self.settings.local_model),
             "offline": tr("built-in generator — for better questions turn on free local AI in Settings"),
         }[mode]
-        n_files = len(self.scanner.files())
+        n_files = self.scanner.file_count        # from the last scan: no folder walk on every refresh
         top = db.top_trigger_today()
         processing = self._processing_lines(materials)
         lines = [
@@ -297,8 +351,8 @@ class Controller(QObject):
         return {
             "level": gamify.level_for(db.total_xp()),
             "streak": gamify.streak(per_day),
-            "today": db.day_summary(),
-            "due": db.due_count(now),
+            "today": self._today(),
+            "due": due_total,
             "daily_limit": self.settings.daily_limit,
             "heat": per_day,
             "total_answered": db.total_answered(),
@@ -307,12 +361,22 @@ class Controller(QObject):
             "status_lines": lines,
             "folder": self.settings.study_folder,
             "progress": self.scanner.progress(),
+            "learned": db.learned_counts(),
+            "learn_threshold": self.settings.regenerate_after_correct,
             "processing": processing,
         }
 
     def refresh(self) -> None:
+        """Coalesce bursts of updates (the scanner reports every part of every file) into one redraw."""
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+
+    def refresh_now(self) -> None:
+        self._refresh_timer.stop()
         self._upgrade_when_ai_appears(llm.mode(self.settings))
         if self.tray:
             self.tray.set_paused(self.settings.paused_until > time.time())
+        if not self.dashboard.isVisible():
+            return          # in the tray: nothing to draw; show_dashboard() redraws
         materials = db.list_materials()
         self.dashboard.refresh(self.snapshot(materials), materials)

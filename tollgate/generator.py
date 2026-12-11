@@ -6,7 +6,7 @@ import logging
 import random
 import re
 from collections import Counter
-from typing import Callable
+from typing import Callable, Collection
 
 from . import llm
 from .config import Settings
@@ -39,8 +39,29 @@ def grounded(answer: str, material: str) -> bool:
     return hits == len(words) if len(words) <= 2 else hits / len(words) >= 0.66
 
 
-def card(item: dict, title: str) -> dict | None:
-    """Normalise one AI card; drop it if it is malformed."""
+def _loose(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def place(location: str, labels: Collection[str]) -> str:
+    """Map the model's location to one of the material's real [labels].
+
+    Models copy the brackets ("[a.pdf · page 3]"), move them ("[a.pdf] page 3") or name only the page
+    when the material comes from several files. Unknown places become "" rather than a made-up source.
+    """
+    location = _clean(location).strip("[] ")
+    if not labels or location in labels:
+        return location
+    loose = _loose(location)
+    for lab in labels:
+        if _loose(lab) == loose:
+            return lab
+    ends = [lab for lab in labels if loose and _loose(lab).endswith(loose)]   # "page 9" -> "b.pdf · page 9"
+    return ends[0] if len(ends) == 1 else ""
+
+
+def card(item: dict, title: str, labels: Collection[str] = ()) -> dict | None:
+    """Normalise one AI card; drop it if it is malformed. labels: the material's real [labels]."""
     question, answer = _clean(item.get("question")), _clean(item.get("answer"))
     if not question or not answer:
         return None
@@ -51,7 +72,7 @@ def card(item: dict, title: str) -> dict | None:
         if (w and len(w.split()) <= max_words and w.casefold() != answer.casefold()
                 and w.casefold() not in {x.casefold() for x in wrong}):
             wrong.append(w)
-    location = _clean(item.get("location"))
+    location = place(item.get("location"), labels)
     return {"question": question, "answer": answer, "wrong": wrong[:3],
             "explanation": _clean(item.get("explanation")) or None,
             "source": f"{title} · {location}" if location else title}
@@ -92,11 +113,60 @@ def _self_checked(settings: Settings, material: str, cards: list[dict]) -> list[
     return kept
 
 
+def exercise(question: str, material: str) -> bool:
+    """Is this card just one of the material's own self-test questions ("Q4.6. Humanoid or Generic?")?
+
+    Their answers are usually far away (an answer key at the end, in another part), so a small model
+    guesses them, often wrongly. Facts stated in the material make better cards anyway.
+    """
+    asked = _stems(question)
+    if len(asked) < 3:
+        return False
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", material):
+        if sentence.rstrip().endswith("?"):
+            if len(asked & _stems(sentence)) / len(asked) >= 0.6:
+                return True
+    return False
+
+
+def _key(question: str) -> str:
+    return " ".join(_WORD.findall(question.casefold()))
+
+
+def _content(question: str) -> set[str]:
+    return {w.casefold()[:5] for w in _WORD.findall(question) if len(w) >= 3 and w.casefold() not in STOPWORDS}
+
+
+def same_fact(a: dict, b: dict) -> bool:
+    """Two cards about one fact, e.g. from two files of a combined folder:
+    "What is an empty container in a scene?" / "Which object is an empty container in a scene?"."""
+    x, y = _content(a["question"]), _content(b["question"])
+    if not x or not y:
+        return _key(a["question"]) == _key(b["question"])
+    overlap = len(x & y) / len(x | y)
+    return overlap >= 0.8 or (overlap >= 0.5 and _clean(a["answer"]).casefold() == _clean(b["answer"]).casefold())
+
+
+def fresh(items: list[dict], avoid: Collection[str]) -> list[dict]:
+    """Drop repeated questions and those the user already had; keep the old ones if nothing new is left
+    (better than no questions). Repeats are common when several files of a folder state the same fact."""
+    unique: list[dict] = []
+    for item in items:
+        if not any(_key(item["question"]) == _key(u["question"]) or same_fact(item, u) for u in unique):
+            unique.append(item)
+    old = {_key(q) for q in avoid}
+    new = [i for i in unique if _key(i["question"]) not in old]
+    return new or unique
+
+
 def generate(chunks: list[Chunk], subject: str, title: str, settings: Settings,
-             progress: Callable[[int, int], None] | None = None) -> tuple[list[dict], str, str | None]:
+             progress: Callable[[int, int], None] | None = None,
+             avoid: Collection[str] = (), combined: bool = False) -> tuple[list[dict], str, str | None]:
     """Return (questions, generator name, note). The note says why AI was not used, if it failed.
 
     progress(done, total) is called before each part of the file goes to the AI.
+    avoid: the file's previous questions, when the user asked for (or earned) new ones.
+    combined: the chunks come from several files of one folder (their labels name the file).
     """
     if not chunks:
         return [], "none", None
@@ -104,28 +174,31 @@ def generate(chunks: list[Chunk], subject: str, title: str, settings: Settings,
     if llm.available(settings):
         try:
             items: list[dict] = []
-            rng = random.Random(title)
+            rng = random.Random(f"{title}:{len(avoid)}")
             groups = batches(chunks)
+            local = llm.mode(settings) == "local"     # once per file, not per part
             for done, group in enumerate(groups):
                 if progress:
                     progress(done, len(groups))
                 material = "\n\n".join(f"[{c.location}]\n{c.text}" for c in group)
                 lang = language(material)
-                local = llm.mode(settings) == "local"
                 # ask a small local model for a few extra cards: the self-check removes some
                 n = settings.questions_per_chunk + (2 if local else 0)
-                raw = llm.generate_questions(settings, subject, title, material, n, lang)
-                cards = [c for c in (card(r, title) for r in raw) if c]
+                raw = llm.generate_questions(settings, subject, title, material, n, lang, avoid=avoid,
+                                             combined=combined)
+                labels = [c.location for c in group]
+                cards = [c for c in (card(r, title, labels) for r in raw) if c]
+                cards = [c for c in cards if not exercise(c["question"], material)]
                 if cards and local:
                     cards = _self_checked(settings, material, cards)
                 items.extend(cards_to_questions(cards, material, lang, settings, rng))
             if items:
-                return items, "local AI" if llm.mode(settings) == "local" else "claude", None
+                return fresh(items, avoid), "local AI" if local else "claude", None
             note = "the AI made no usable questions — used the built-in generator"
         except llm.LLMError as e:
             log.warning("AI generation failed for %s (%s); using the built-in generator", title, e)
             note = f"{e} — used the built-in generator"
-    return offline_questions(chunks, title, settings), "offline", note
+    return fresh(offline_questions(chunks, title, settings, avoid), avoid), "offline", note
 
 
 # ---------------------------------------------------------------- offline generator
@@ -224,7 +297,9 @@ def definitions(chunks: list[Chunk]) -> list[tuple[str, str, str]]:
 
 
 def _definition_questions(pairs: list[tuple[str, str, str]], title: str, lang: str,
-                          n_text: int, n_choice: int, rng: random.Random) -> list[dict]:
+                          n_text: int, n_choice: int, rng: random.Random,
+                          skip: Collection[str] = ()) -> list[dict]:
+    """skip: question keys (see _key) the user already had."""
     t = TEMPLATES[lang]
     items: list[dict] = []
     order = pairs[:]
@@ -244,21 +319,26 @@ def _definition_questions(pairs: list[tuple[str, str, str]], title: str, lang: s
             else:            # term -> pick the definition
                 options = [p[1][:140] for p in picks] + [definition[:140]]
                 question, answer = t["what"].format(t=_soft_case(term)), definition[:140]
-            if len({o.casefold() for o in options}) == 4:
+            if len({o.casefold() for o in options}) == 4 and _key(question) not in skip:
                 rng.shuffle(options)
                 items.append({"kind": "choice", "question": question, "answer": answer, "options": options,
                               "correct_index": options.index(answer), "explanation": f"{term} — {definition}",
                               "source": source})
                 continue
-        if n_text_now < n_text:
+        if n_text_now < n_text and _key(t["term"].format(d=definition)) not in skip:
             items.append({"kind": "text", "question": t["term"].format(d=definition), "answer": term,
                           "explanation": f"{term} — {definition}", "source": source})
     return items
 
 
-def offline_questions(chunks: list[Chunk], title: str, settings: Settings) -> list[dict]:
-    """Questions from definitions found in the material, topped up with fill-in-the-blank ones."""
-    rng = random.Random(title)
+def offline_questions(chunks: list[Chunk], title: str, settings: Settings,
+                      avoid: Collection[str] = ()) -> list[dict]:
+    """Questions from definitions found in the material, topped up with fill-in-the-blank ones.
+
+    Questions in avoid are skipped, so other facts and sentences get their turn.
+    """
+    rng = random.Random(f"{title}:{len(avoid)}" if avoid else title)
+    old = {_key(q) for q in avoid}
     all_text = "\n".join(c.text for c in chunks)
     lang = language(all_text)
     freq = _keywords(all_text)
@@ -266,7 +346,7 @@ def offline_questions(chunks: list[Chunk], title: str, settings: Settings) -> li
     total = max(1, settings.questions_per_chunk * max(1, len(batches(chunks))))
     n_text, n_choice = _split_counts(total, settings.choice_ratio)
 
-    items = _definition_questions(definitions(chunks), title, lang, n_text, n_choice, rng)
+    items = _definition_questions(definitions(chunks), title, lang, n_text, n_choice, rng, skip=old)
     n_text -= sum(1 for q in items if q["kind"] == "text")
     n_choice -= sum(1 for q in items if q["kind"] == "choice")
 
@@ -291,6 +371,8 @@ def offline_questions(chunks: list[Chunk], title: str, settings: Settings) -> li
         if not (want_choice or want_text):
             break
         question = TEMPLATES[lang]["blank"].format(s=_blank(sentence, word))
+        if _key(question) in old:
+            continue
         source = f"{title} · {location}"
         in_sentence = {w.casefold() for w in _WORD.findall(sentence)}
         distractors = [_match_case(w, word) for w in vocabulary

@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS reviews (
     trigger TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_reviews_day ON reviews(day);
+CREATE INDEX IF NOT EXISTS idx_questions_material ON questions(material_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_question ON reviews(question_id, verdict);
 """
 
 
@@ -70,8 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_reviews_day ON reviews(day);
 def connect(path: Path | None = None) -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(path or db_path(), timeout=10)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")   # WAL is set once in init(): it stays on in the file
     try:
         yield conn
         conn.commit()
@@ -81,6 +82,7 @@ def connect(path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 def init() -> None:
     with connect() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
 
 
@@ -194,10 +196,13 @@ def add_review(question_id: int, verdict: str, xp: int, user_answer: str | None,
         )
 
 
-def all_questions_for_subject_stats() -> list[sqlite3.Row]:
+def all_questions_for_subject_stats(now: float | None = None) -> list[sqlite3.Row]:
+    """Every active question's subject and schedule; `due` is 1 when it is due at `now`."""
+    now = now or time.time()
     with connect() as conn:
         return conn.execute(
-            "SELECT subject, interval_days, last_review_at, reps FROM questions WHERE suspended = 0"
+            "SELECT subject, interval_days, last_review_at, reps, due_at <= ? AS due FROM questions WHERE suspended = 0",
+            (now,),
         ).fetchall()
 
 
@@ -252,12 +257,47 @@ def delete_material(material_id: int) -> None:
 
 def forget_missing_materials(existing_paths: set[str]) -> int:
     """Remove materials whose files were deleted from the study folder (demo stays)."""
-    removed = 0
-    for row in list_materials():
-        if row["generator"] != "demo" and row["path"] not in existing_paths:
-            delete_material(row["id"])
-            removed += 1
-    return removed
+    with connect() as conn:
+        rows = conn.execute("SELECT id, path FROM materials WHERE generator IS NOT 'demo'").fetchall()
+        gone = [(r["id"],) for r in rows if r["path"] not in existing_paths]
+        conn.executemany("DELETE FROM questions WHERE material_id = ?", gone)
+        conn.executemany("DELETE FROM materials WHERE id = ?", gone)
+    return len(gone)
+
+
+def material_by_id(material_id: int) -> sqlite3.Row | None:
+    with connect() as conn:
+        return conn.execute("SELECT * FROM materials WHERE id = ?", (material_id,)).fetchone()
+
+
+def question_texts(material_id: int) -> list[str]:
+    with connect() as conn:
+        return [r[0] for r in conn.execute("SELECT question FROM questions WHERE material_id = ?", (material_id,))]
+
+
+def learned_counts() -> dict[int, int]:
+    """material id -> how many of its current questions were answered correctly at least once."""
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT q.material_id AS mid, COUNT(DISTINCT q.id) AS n FROM questions q
+               JOIN reviews r ON r.question_id = q.id
+               WHERE r.verdict = 'correct' AND q.material_id IS NOT NULL GROUP BY q.material_id"""
+        ).fetchall()
+    return {r["mid"]: r["n"] for r in rows}
+
+
+def learned_target(n_questions: int, threshold: int) -> int:
+    """Correctly answered questions a file needs before it gets new ones; 0 = never."""
+    return min(threshold, n_questions) if threshold > 0 and n_questions > 0 else 0
+
+
+def wants_new_questions(material_id: int, threshold: int) -> bool:
+    """True when the user knows this file's questions well enough to get new ones."""
+    row = material_by_id(material_id)
+    if row is None or row["status"] != "ready" or row["generator"] == "demo":
+        return False
+    target = learned_target(row["n_questions"], threshold)
+    return bool(target) and learned_counts().get(material_id, 0) >= target
 
 
 def question_count() -> int:
@@ -282,12 +322,15 @@ def total_xp() -> int:
     return max(0, int(value))
 
 
-def day_summary(day: str | None = None) -> dict:
+def day_summary(day: str | None = None, since: float = 0.0) -> dict:
+    """Answers, skips and tolls of a day. since: count only reviews from this unix time on
+    (after "Reset today" the day's limit and skips start again; XP and history stay)."""
     day = day or date.today().isoformat()
     with connect() as conn:
         rows = conn.execute(
-            "SELECT verdict, COUNT(*) AS n, COALESCE(SUM(xp), 0) AS xp FROM reviews WHERE day = ? GROUP BY verdict",
-            (day,),
+            """SELECT verdict, COUNT(*) AS n, COALESCE(SUM(xp), 0) AS xp FROM reviews
+               WHERE day = ? AND at >= ? GROUP BY verdict""",
+            (day, since),
         ).fetchall()
     by = {r["verdict"]: r["n"] for r in rows}
     answered = by.get("correct", 0) + by.get("partial", 0) + by.get("wrong", 0)

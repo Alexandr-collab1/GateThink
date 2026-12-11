@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Collection
 
 import anthropic
 
@@ -177,14 +178,19 @@ Rules:
 - answer: the correct answer in 1 to 4 words, taken from the material where possible, with no final period.
 - wrong_answers: exactly 3 answers of the same type and similar length that are clearly wrong according to the material.
 - explanation: one sentence from the material that shows why the answer is right.
-- location: the [label] the fact comes from, for example "page 12" or "slide 3"."""
+- location: the [label] the fact comes from, copied exactly without the brackets, for example "page 12" or "slide 3".
+- Questions in the material are exercises, not facts: do not copy them. Use only facts the material states."""
 
 LANGUAGE_NAMES = {"uk": "Ukrainian", "en": "English"}
 
 
 def generate_questions(settings: Settings, subject: str, title: str, material: str,
-                       n: int, language: str) -> list[dict]:
-    """Return raw cards: question, answer, wrong_answers, explanation, location."""
+                       n: int, language: str, avoid: Collection[str] = (), combined: bool = False) -> list[dict]:
+    """Return raw cards: question, answer, wrong_answers, explanation, location.
+
+    avoid: questions the student already knows; the model is asked for different facts.
+    combined: the material comes from several files of one folder.
+    """
     current = mode(settings)
     if current == "server":
         data = _server(settings, "POST", "/v1/generate", {"subject": subject, "title": title, "material": material,
@@ -197,6 +203,14 @@ def generate_questions(settings: Settings, subject: str, title: str, material: s
         f"Write {n} cards.\n\n"
         f"<material>\n{material}\n</material>"
     )
+    if combined:
+        user += ("\n\nThe material comes from several files on one topic; each [label] names the file. "
+                 "Do not write two cards about the same fact. Where the files add to each other, "
+                 "write cards that bring their facts together. location: the [label] of the main fact.")
+    if avoid:
+        listing = "\n".join(f"- {q}" for q in list(avoid)[:40])
+        user += ("\n\nThe student already knows the answers to these questions. Ask about other facts, "
+                 f"or ask about the same facts in a different way:\n{listing}")
     if current == "local":
         data = _local(settings, GENERATE_SYSTEM, user, CARD_SCHEMA, timeout=300.0)
     else:

@@ -59,7 +59,7 @@
 ├── packaging/build.py, launcher.py   # PyInstaller → dist/Tollgate-<ver>-<os>.zip
 ├── scripts/fix-ollama.sh            # ремонт служби Ollama на ПК користувача (запускати через sudo)
 ├── .github/workflows/build.yml       # збірка для Windows і Linux через GitHub Actions (ще не запускалася)
-├── tests/                    # test_core.py, test_server.py, test_local_ai.py — 46 тестів, усі OK
+├── tests/                    # test_core.py, test_server.py, test_local_ai.py — 62 тести, усі OK
 ├── README.md, TESTERS.md, TESTERS.uk.md, SERVER.md, run.sh, requirements.txt
 ```
 
@@ -86,9 +86,14 @@
 - Вердикти й XP (за бажанням користувача **XP лише за правильну відповідь**): correct 10 (+5, якщо вклався в таймер), partial 0, wrong 0, skip −5 (−10, коли вільні пропуски закінчились).
 - **Мова інтерфейсу** (`tollgate/i18n.py`): `tr("English {x}", x=…)` + словник `UK`, `count(n, "day")` з українськими формами множини. `Settings.ui_language` (порожньо = мова системи); вибір у Settings, зміна одразу перебудовує вікно (`Controller._rebuild_ui`; старе вікно лише ховається, а не видаляється — див. п. 5). Демо-питання підміняються мовою інтерфейсу (`generator.demo_questions`). `tests/test_i18n.py` падає, якщо в якогось `tr()`-рядка немає перекладу.
 - Розклад: correct → 1 д, 3 д, далі ×ease; wrong → через 30 хв; skip → через 1 год.
+- **Нові питання після вивчення (06.12):** коли на 18 різних питань файлу дано правильну відповідь (або на всі, якщо їх менше; `Settings.regenerate_after_correct`, 0 = ніколи), `Controller._new_questions_when_learned` → `scanner.regenerate()`: старі тексти питань ідуть у `generate(avoid=…)` (ШІ отримує список «не повторюй», офлайн-генератор пропускає ці питання, `generator.fresh()` відкидає повтори, але лишає все, якщо нового нічого не вийшло). Лічильник — `db.learned_counts()`, колонка «Learned» у Materials; XP та історія зберігаються. Демо-питання не переробляються.
+- **Об'єднана папка (11.12):** кнопка Materials → «Об'єднати папку» для вибраного файлу додає його папку в `Settings.combined_folders`. Усі файли **безпосередньо** в цій папці (без підпапок) стають одним матеріалом: `path` = шлях папки, `title` = `"<назва>/"` (за `/` UI розпізнає об'єднану папку), `mtime` = `scanner.folder_signature()` (хеш імен, mtime і розмірів — змінюється, коли файл додано, видалено чи змінено). `scanner.combined_chunks()` позначає частини «файл · page N» і чергує файли, щоб кожен запит до ШІ бачив кілька джерел; `generate(combined=True)` додає в промпт «матеріал з кількох файлів, не повторюй факт, поєднуй». `generator.fresh()` тепер також прибирає однакові питання. Повторне натискання на об'єднаній папці — «Роз'єднати папку». Питання окремих файлів при об'єднанні замінюються (XP та історія лишаються).
+- **Переробка (11.12):** «Переробити вибрані» передає всі вибрані id одним викликом `scanner.regenerate(ids)`; файли, що зараз обробляються, пропускаються з повідомленням (раніше їх видаляло посеред генерації). Працює й для об'єднаних папок.
+- **Оптимізація (11.12):** `Controller.refresh()` відкладений на 150 мс і об'єднує серії сигналів сканера; коли дашборд схований (у треї), знімок не рахується. `snapshot()` не обходить папку (`scanner.file_count`) і рахує предмети та «due» одним запитом. Скан бере всі матеріали одним запитом; `forget_missing_materials` — одне з'єднання; індекси `questions(material_id)`, `reviews(question_id, verdict)`; `PRAGMA journal_mode=WAL` лише в `init()`.
+- **«Скинути день» (09.12):** кнопка в картці «Сьогодні» → `Controller.reset_today()` записує `Settings.day_reset_at`; `Controller._today()` = `db.day_summary(since=day_reset_at)` — його використовують денний ліміт, безкоштовні пропуски й картка «Сьогодні». Історія, XP, серія й heatmap не змінюються (підказка серії бере `heat`, а не `today`). Денний ліміт за замовчуванням 18.
 
 ### Налаштування (`config.Settings`)
-`study_folder` (~/Study), `triggers`, `daily_limit` 15, `cooldown_minutes` 10, `timer_seconds` 30, `skips_per_day` 3, `choice_ratio` 0.5, `questions_per_chunk` 6, `use_local_ai` True, `local_model` "qwen3.5:2b-q4_K_M", `ollama_url`, `model` "claude-opus-5-5", `api_key`, `server_url`, `access_code`, `paused_until`.
+`study_folder` (~/Study), `triggers`, `daily_limit` 18, `cooldown_minutes` 10, `timer_seconds` 30, `skips_per_day` 3, `choice_ratio` 0.5, `questions_per_chunk` 6, `use_local_ai` True, `local_model` "qwen3.5:2b-q4_K_M", `ollama_url`, `model` "claude-opus-5-5", `api_key`, `server_url`, `access_code`, `paused_until`, `day_reset_at`, `regenerate_after_correct` 18, `combined_folders` [].
 
 ## 5. Технічні нюанси, на які вже наступили (не повторюй)
 
@@ -117,6 +122,12 @@
   - Після всіх виправлень: усі питання з біології й економіки фактично правильні, відгуки мовою питання. Кількість питань з короткого конспекту коливається (3–6).
   - Лишилось: незграбна граматика («Що складається клітинна мембрана?»); дистрактори в англійських тестах іноді цілими реченнями.
   - Скрипт перевірки: `/tmp/claude-1000/-home-skorpy-Site-New/f7f5c63e-e52e-4d2c-92fa-e830a8be6fae/scratchpad/real_local_test.py` (scratchpad може зникнути; він генерує питання з UK/EN конспектів і оцінює 5 відповідей словами).
+
+- **Реальний прогін об'єднаної папки (11.12):** копія `~/Study/Unity and C#` (2 PDF, 25 сторінок, 10 частин), Ollama-служба вже працює (`systemctl is-active ollama` = active). 115–123 с, 20–27 питань, обидва файли приблизно порівну. Знайдено й виправлено:
+  - модель псує мітки джерела (`[a.pdf · page 1]`, `[a.pdf] page 7`, `page 9` без файлу, вигадана назва) → `generator.place()` зводить їх до справжніх міток, неоднозначне чи вигадане стає "";
+  - **питання-вправи з самого конспекту** («Q4.6. Humanoid чи Generic?») модель перетворює на картки і вгадує відповідь (ключ — в іншій частині), часто хибно → `generator.exercise()` відкидає картки, що копіюють «?»-речення матеріалу, + правило в `GENERATE_SYSTEM`;
+  - той самий факт з двох файлів дає два питання → `generator.same_fact()` у `fresh()`.
+  - Лишилось: модель 2B майже не пише питань, що поєднують факти з різних файлів (лише окремі факти); 1–2 слабкі питання на прогін («Який ресурс використовується для процедурної анімації? — Відео…»). Скрипт: `/tmp/claude-1000/s/889802551687/scratchpad/real_combined.py` (може зникнути).
 
 ## 7. Що перевірено, а що ні
 

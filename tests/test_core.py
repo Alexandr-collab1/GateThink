@@ -161,6 +161,29 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(item["options"][item["correct_index"]], item["answer"])
 
 
+    def test_new_questions_skip_the_old_ones(self):
+        settings = Settings(questions_per_chunk=4, choice_ratio=0.5)
+        chunks = [extract.Chunk("part 1", SAMPLE)]
+        with mock.patch.object(llm, "available", return_value=False):
+            first, _, _ = generator.generate(chunks, "Biology", "cells.md", settings)
+            second, _, _ = generator.generate(chunks, "Biology", "cells.md", settings,
+                                              avoid=[q["question"] for q in first])
+        self.assertTrue(second)
+        self.assertFalse({q["question"] for q in first} & {q["question"] for q in second})
+
+    def test_fresh_keeps_old_questions_when_nothing_new_is_left(self):
+        items = [{"question": "What makes ATP?"}, {"question": "What stores DNA?"}]
+        self.assertEqual(generator.fresh(items, ["what makes  ATP"]), [items[1]])   # case and spacing ignored
+        self.assertEqual(generator.fresh(items, [i["question"] for i in items]), items)
+
+    def test_ai_is_told_which_questions_to_avoid(self):
+        settings = Settings()
+        with mock.patch.object(llm, "mode", return_value="local"), \
+             mock.patch.object(llm, "_local", return_value={"cards": []}) as local:
+            llm.generate_questions(settings, "Bio", "a.pdf", "Mitochondria make ATP.", 3, "en",
+                                   avoid=["What makes ATP?"])
+        self.assertIn("What makes ATP?", local.call_args.args[2])
+
     def test_generate_reports_each_part(self):
         chunks = [extract.Chunk(f"page {i}", "Mitochondria make ATP. " * 200) for i in range(1, 4)]  # 3 parts
         calls = []
@@ -238,6 +261,35 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(db.day_summary()["answered"], 1)
         self.assertEqual(db.top_trigger_today(), ("youtube", 1))
 
+    def test_reset_today_starts_the_daily_count_again(self):
+        from types import SimpleNamespace
+        from tollgate.app import Controller
+        mid = db.start_material("/x/r.pdf", "Bio", "r.pdf", 1.0)
+        db.add_questions(mid, "Bio", [{"kind": "text", "question": "Q", "answer": "A"}])
+        qid = db.next_question(force=True).id
+        now = time.time()
+        for _ in range(3):
+            db.add_review(qid, "correct", 10, "A", 2.0, "youtube", now - 1)
+        db.add_review(qid, "skipped", -5, None, 1.0, "youtube", now - 1)
+
+        settings = Settings(daily_limit=4, cooldown_minutes=0)
+        fake = SimpleNamespace(settings=settings, toll=None, last_toll_at=0.0, refresh=lambda: None)
+        fake._today = lambda: Controller._today(fake)
+        self.assertEqual(fake._today()["tolls"], 4)
+        self.assertFalse(Controller._toll_allowed(fake, now))      # the limit is reached
+
+        with mock.patch.object(Settings, "save"):
+            Controller.reset_today(fake)
+        self.assertEqual(fake._today(), {"answered": 0, "correct": 0, "skipped": 0, "tolls": 0, "xp": 0})
+        self.assertTrue(Controller._toll_allowed(fake, now))
+        # history, XP and the streak are untouched
+        self.assertEqual(db.day_summary()["tolls"], 4)
+        self.assertEqual(db.total_xp(), 25)
+        self.assertEqual(db.answered_per_day(1)[date.today().isoformat()], 3)
+
+    def test_default_daily_limit(self):
+        self.assertEqual(Settings().daily_limit, 18)
+
     def test_changed_file_replaces_its_questions(self):
         mid = db.start_material("/x/b.pdf", "Bio", "b.pdf", 1.0)
         db.add_questions(mid, "Bio", [{"kind": "text", "question": "old", "answer": "a"}])
@@ -264,7 +316,7 @@ class DatabaseTests(unittest.TestCase):
         scanner = MaterialScanner(Settings(study_folder=str(folder)))
         seen = []
 
-        def fake_generate(chunks, subject, title, settings, progress=None):
+        def fake_generate(chunks, subject, title, settings, progress=None, avoid=(), combined=False):
             progress(0, 2)
             seen.append((db.material_by_path(str(path))["status"], scanner.progress()))
             progress(1, 2)
@@ -276,6 +328,163 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(seen, [("processing", {str(path): (0, 2)})])
         self.assertEqual(scanner.progress(), {})
         self.assertEqual(db.material_by_path(str(path))["status"], "ready")
+
+    def _material_with_questions(self, n: int, path: str = "/x/learn.md") -> int:
+        mid = db.start_material(path, "Bio", Path(path).name, 1.0)
+        db.add_questions(mid, "Bio", [{"kind": "text", "question": f"Q{i}", "answer": f"A{i}"} for i in range(n)])
+        db.finish_material(mid, "ready", n, "local AI")
+        return mid
+
+    def _answer(self, mid: int, verdicts: list[str]) -> None:
+        with db.connect() as conn:
+            ids = [r[0] for r in conn.execute("SELECT id FROM questions WHERE material_id = ? ORDER BY id", (mid,))]
+        for qid, verdict in zip(ids, verdicts):
+            db.add_review(qid, verdict, 10 if verdict == "correct" else 0, None, None, None)
+
+    def test_new_questions_after_18_correct(self):
+        mid = self._material_with_questions(25)
+        self._answer(mid, ["correct"] * 17 + ["wrong", "partial", "skipped"])
+        self.assertEqual(db.learned_counts()[mid], 17)
+        self.assertFalse(db.wants_new_questions(mid, 18))
+        with db.connect() as conn:   # the same question answered correctly again does not count twice
+            first = conn.execute("SELECT MIN(id) FROM questions WHERE material_id = ?", (mid,)).fetchone()[0]
+        db.add_review(first, "correct", 10, None, None, None)
+        self.assertFalse(db.wants_new_questions(mid, 18))
+        self._answer(mid, ["correct"] * 18)
+        self.assertEqual(db.learned_counts()[mid], 18)
+        self.assertTrue(db.wants_new_questions(mid, 18))
+        self.assertFalse(db.wants_new_questions(mid, 0))       # 0 = never
+
+    def test_small_file_needs_all_its_questions(self):
+        mid = self._material_with_questions(5, "/x/small.md")
+        self._answer(mid, ["correct"] * 4)
+        self.assertFalse(db.wants_new_questions(mid, 18))
+        self._answer(mid, ["correct"] * 5)
+        self.assertTrue(db.wants_new_questions(mid, 18))
+        self.assertEqual(db.learned_target(5, 18), 5)
+        self.assertEqual(db.learned_target(40, 18), 18)
+
+    def test_demo_and_unfinished_files_never_ask_for_new_questions(self):
+        mid = self._material_with_questions(3, "/x/demo.md")
+        db.finish_material(mid, "ready", 3, "demo")
+        self._answer(mid, ["correct"] * 3)
+        self.assertFalse(db.wants_new_questions(mid, 18))
+        db.finish_material(mid, "processing", 3, "local AI")
+        self.assertFalse(db.wants_new_questions(mid, 18))
+
+    def test_regenerated_file_gets_different_questions_and_a_fresh_count(self):
+        from tollgate.scanner import MaterialScanner
+        folder = Path(tempfile.mkdtemp(prefix="tollgate-study-"))
+        path = folder / "Bio" / "cells.md"
+        path.parent.mkdir()
+        path.write_text(SAMPLE, encoding="utf-8")
+        scanner = MaterialScanner(Settings(study_folder=str(folder), questions_per_chunk=4))
+        with mock.patch.object(llm, "available", return_value=False):
+            scanner._process(path, "Bio", path.stat().st_mtime)
+            mid = db.material_by_path(str(path))["id"]
+            old = set(db.question_texts(mid))
+            self._answer(mid, ["correct"] * len(old))
+            self.assertTrue(db.wants_new_questions(mid, 18))
+            with mock.patch.object(scanner, "scan"):    # process right here instead of in the background
+                scanner.regenerate(mid)
+            scanner._process(path, "Bio", path.stat().st_mtime)
+        scanner.stop()
+        row = db.material_by_path(str(path))
+        new = set(db.question_texts(row["id"]))
+        self.assertEqual(row["status"], "ready")
+        self.assertTrue(new)
+        self.assertFalse(old & new)
+        self.assertEqual(db.learned_counts().get(row["id"], 0), 0)
+        self.assertFalse(db.wants_new_questions(row["id"], 18))
+        self.assertEqual(db.total_xp(), 10 * len(old))          # XP and history stay
+
+    def test_regenerate_leaves_files_that_are_still_being_processed(self):
+        from tollgate.scanner import MaterialScanner
+        mid = self._material_with_questions(3, "/x/busy.md")
+        scanner = MaterialScanner(Settings())
+        scanner._busy.add("/x/busy.md")
+        with mock.patch.object(scanner, "scan"):
+            self.assertEqual(scanner.regenerate([mid]), 0)
+        scanner.stop()
+        self.assertEqual(len(db.question_texts(mid)), 3)
+
+    def test_combined_folder_makes_questions_from_all_its_files(self):
+        from tollgate.scanner import MaterialScanner
+        folder = Path(tempfile.mkdtemp(prefix="tollgate-study-"))
+        topic = folder / "Bio" / "Cells"
+        topic.mkdir(parents=True)
+        half = len(SAMPLE) // 2
+        (topic / "lecture.md").write_text(SAMPLE[:half], encoding="utf-8")
+        (topic / "notes.txt").write_text(SAMPLE[half:], encoding="utf-8")
+        (folder / "Bio" / "other.md").write_text(SAMPLE, encoding="utf-8")   # not in the combined folder
+        settings = Settings(study_folder=str(folder), combined_folders=[str(topic)], questions_per_chunk=6)
+        scanner = MaterialScanner(settings)
+        sources = {s.title: s for s in scanner.sources()}
+        self.assertEqual(set(sources), {"Cells/", "other.md"})
+        cells = sources["Cells/"]
+        self.assertEqual((cells.subject, len(cells.files)), ("Bio", 2))
+
+        seen = {}
+
+        def fake_generate(chunks, subject, title, settings, progress=None, avoid=(), combined=False):
+            seen.update(locations={c.location.split(" · ")[0] for c in chunks}, combined=combined, title=title)
+            return generator.offline_questions(chunks, title, settings), "offline", None
+
+        with mock.patch("tollgate.scanner.generate", side_effect=fake_generate):
+            scanner._process(cells.path, cells.subject, cells.signature, cells.files)
+        self.assertEqual(seen, {"locations": {"lecture.md", "notes.txt"}, "combined": True, "title": "Cells/"})
+        row = db.material_by_path(str(topic))
+        self.assertEqual(row["status"], "ready")
+        self.assertGreater(row["n_questions"], 0)
+
+        # editing one file changes the folder's signature, so the folder is made again
+        before = cells.signature
+        os.utime(topic / "notes.txt", (time.time() + 5, time.time() + 5))
+        self.assertNotEqual({s.title: s for s in scanner.sources()}["Cells/"].signature, before)
+
+        # separating the folder: the combined material goes, the files come back one by one
+        settings.combined_folders = []
+        self.assertEqual({s.title for s in scanner.sources()}, {"lecture.md", "notes.txt", "other.md"})
+        db.forget_missing_materials({str(s.path) for s in scanner.sources()})
+        self.assertIsNone(db.material_by_path(str(topic)))
+        scanner.stop()
+
+    def test_locations_are_mapped_to_the_real_labels(self):
+        labels = ["a.pdf · page 1", "a.pdf · page 9", "b.pdf · page 9", "b.pdf · page 10"]
+        self.assertEqual(generator.place("[a.pdf · page 1]", labels), "a.pdf · page 1")
+        self.assertEqual(generator.place("[b.pdf] page 10", labels), "b.pdf · page 10")
+        self.assertEqual(generator.place("page 10", labels), "b.pdf · page 10")
+        self.assertEqual(generator.place("page 9", labels), "")          # two files have a page 9
+        self.assertEqual(generator.place("[Course notes] p. 12", labels), "")
+        self.assertEqual(generator.place("page 3", []), "page 3")        # nothing to check against
+        c = generator.card({"question": "Q?", "answer": "A", "wrong_answers": [], "explanation": "",
+                            "location": "[a.pdf · page 1]"}, "Topic/", labels)
+        self.assertEqual(c["source"], "Topic/ · a.pdf · page 1")
+
+    def test_cards_that_copy_the_materials_own_exercises_are_dropped(self):
+        material = ("Generic: any skeleton, for tanks and robots.\n"
+                    "Q4.6. A tank with a turret and tracks: Humanoid or Generic? Why?")
+        self.assertTrue(generator.exercise("Tank with turret and tracks: Humanoid or Generic?", material))
+        self.assertFalse(generator.exercise("Which rig type suits any skeleton?", material))
+
+    def test_repeated_questions_are_dropped(self):
+        items = [{"kind": "text", "question": "What is ATP?", "answer": "a"},
+                 {"kind": "text", "question": "What is  ATP", "answer": "a"},
+                 {"kind": "text", "question": "What is DNA?", "answer": "b"}]
+        self.assertEqual([i["question"] for i in generator.fresh(items, [])], ["What is ATP?", "What is DNA?"])
+        two_files = [{"kind": "text", "question": "What is an empty container in a scene?", "answer": "GameObject"},
+                     {"kind": "text", "question": "Which object is an empty container in a scene?", "answer": "GameObject"},
+                     {"kind": "text", "question": "What does every GameObject in a scene have?", "answer": "Transform"},
+                     {"kind": "text", "question": "Which method runs once when an object is created?", "answer": "Awake"},
+                     {"kind": "text", "question": "Which method runs every time a component is enabled?", "answer": "OnEnable"}]
+        self.assertEqual([i["answer"] for i in generator.fresh(two_files, [])],
+                         ["GameObject", "Transform", "Awake", "OnEnable"])
+
+    def test_ai_is_told_when_material_comes_from_several_files(self):
+        with mock.patch.object(llm, "mode", return_value="local"), \
+                mock.patch.object(llm, "_local", return_value={"cards": []}) as local:
+            llm.generate_questions(Settings(), "Bio", "Cells/", "text", 4, "en", combined=True)
+        self.assertIn("several files", local.call_args[0][2])
 
     def test_forget_missing_materials(self):
         db.start_material("/x/gone.pdf", "Bio", "gone.pdf", 1.0)

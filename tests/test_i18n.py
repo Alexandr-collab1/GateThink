@@ -33,8 +33,8 @@ class I18nTests(unittest.TestCase):
         # passed to tr() through variables: nav names, level titles, verdict titles, table values
         from tollgate.gamify import TITLES
         dynamic = ["Home", "Materials", "Settings", "Correct", "Almost", "Not this time", "File", "Subject",
-                   "Questions", "Made by", "Status", "Added", "ready", "processing", "empty", "error",
-                   "local AI", "offline", "demo", "Open folder", "Rescan now", "Regenerate selected",
+                   "Questions", "Learned", "Made by", "Status", "Added", "ready", "processing", "empty", "error",
+                   "local AI", "offline", "demo", "Open folder", "Rescan now", "Regenerate selected", "Combine folder",
                    "Remove demo questions", *TITLES]
         self.assertEqual([s for s in dynamic if s not in i18n.UK], [])
 

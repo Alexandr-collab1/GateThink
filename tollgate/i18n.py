@@ -122,11 +122,24 @@ UK = {
     "Open folder": "Відкрити папку",
     "Rescan now": "Пересканувати",
     "Regenerate selected": "Переробити вибрані",
+    "Combine folder": "Об'єднати папку",
+    "Separate folder": "Роз'єднати папку",
+    "New questions for the selected files, different from the current ones. XP and history stay.":
+        "Нові питання для вибраних файлів, інші, ніж зараз. XP та історія зберігаються.",
+    "Make questions from all files of the selected file's folder together (for example a lecture, a textbook "
+    "chapter and notes on one topic). Select a combined folder to separate it again.":
+        "Питання з усіх файлів папки вибраного файлу разом (наприклад, лекція, розділ підручника й конспект "
+        "з однієї теми). Виберіть об'єднану папку, щоб роз'єднати її.",
+    "Still making questions from {title}. Try again when it is done.":
+        "Ще готую питання з {title}. Спробуйте, коли буде готово.",
+    "{folder}: each file gets its own questions again.": "{folder}: кожен файл знову має власні питання.",
+    "{folder}: making questions from all its files together.": "{folder}: готую питання з усіх файлів разом.",
     "Remove demo questions": "Прибрати демо-питання",
     "File": "Файл",
     "Subject": "Предмет",
     "Questions": "Питань",
     "Made by": "Хто створив",
+    "Learned": "Вивчено",
     "Status": "Стан",
     "Added": "Додано",
     "ready": "готово",
@@ -187,6 +200,18 @@ UK = {
     "Skips per day": "Пропусків на день",
     "4-option tests among new questions": "Частка тестів з 4 варіантами",
     "Questions per ~6000 characters": "Питань на ~6000 символів",
+    "New questions after correct answers": "Нові питання після правильних відповідей",
+    "never": "ніколи",
+    "When this many questions from a file are answered correctly (or all of them, if it has fewer), "
+    "the file gets new questions. 0 = never.":
+        "Коли стільки питань з файлу отримали правильну відповідь (або всі, якщо їх менше), "
+        "з файлу створюються нові питання. 0 — ніколи.",
+    "You know {title} well: {questions} answered correctly. Making new questions from it.":
+        "Ви добре знаєте {title}: {questions} з правильною відповіддю. Створюю з нього нові питання.",
+    "Reset today": "Скинути день",
+    "Count today's tolls from 0 again: the daily limit and free skips start over. XP, streak and history stay.":
+        "Почати лік сьогоднішніх питань з 0: денний ліміт і безкоштовні пропуски знову доступні. "
+        "XP, серія та історія зберігаються.",
     "Optional: Claude (paid)": "Необов'язково: Claude (платно)",
     "Only if you have a Claude API key or an access code for a Tollgate server. Leave empty to stay free.":
         "Лише якщо у вас є API-ключ Claude або код доступу до сервера Tollgate. Залиште порожнім — і все безкоштовно.",

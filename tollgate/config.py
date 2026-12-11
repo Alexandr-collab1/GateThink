@@ -54,12 +54,15 @@ class Settings:
     ui_language: str = ""            # "en" or "uk"; empty = from the system language
     study_folder: str = str(Path.home() / "Study")
     triggers: list[str] = field(default_factory=lambda: list(DEFAULT_TRIGGERS))
-    daily_limit: int = 15            # max tolls per day
+    daily_limit: int = 18            # max tolls per day
     cooldown_minutes: int = 10       # free time after a toll before the next one
     timer_seconds: int = 30          # answer within this time for a speed bonus
     skips_per_day: int = 3
     choice_ratio: float = 0.5        # share of new questions that are 4-option tests
     questions_per_chunk: int = 6     # questions generated per ~6000 characters of material
+    regenerate_after_correct: int = 18   # new questions for a file once this many of its questions were
+                                         # answered correctly (all of them, if it has fewer); 0 = never
+    combined_folders: list[str] = field(default_factory=list)   # folders whose files make questions together
     use_local_ai: bool = True        # free questions through Ollama when it is installed
     local_model: str = "qwen3.5:2b-q4_K_M"
     ollama_url: str = "http://localhost:11434"
@@ -68,6 +71,7 @@ class Settings:
     server_url: str = DEFAULT_SERVER_URL   # Tollgate server for testers without their own key
     access_code: str = ""            # tester's code for that server, e.g. TG-ABCD-EFGH
     paused_until: float = 0.0        # unix time; tolls are off until then
+    day_reset_at: float = 0.0        # unix time of "Reset today": earlier tolls of that day no longer count
 
     @classmethod
     def load(cls) -> "Settings":

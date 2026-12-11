@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QGridLayout, QHB
                                QMainWindow, QPushButton, QScrollArea, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .. import db
 from ..i18n import count, tr
 from . import icons
 from .settings_page import SettingsPage
@@ -87,8 +88,14 @@ class HomePage(QWidget):
         today.body.addLayout(self._baseline(self.today_value, self.today_sub))
         self.today_bar = progress(0)
         today.body.addWidget(self.today_bar)
-        self.today_hint = label("", "Muted", 13)
+        self.today_hint = label("", "Muted", 13, wrap=True)
         today.body.addWidget(self.today_hint)
+        reset = _ghost(tr("Reset today"))
+        reset.setMinimumHeight(32)
+        reset.setToolTip(tr("Count today's tolls from 0 again: the daily limit and free skips start over. "
+                            "XP, streak and history stay."))
+        reset.clicked.connect(self.c.reset_today)
+        today.body.addWidget(reset, 0, Qt.AlignmentFlag.AlignLeft)
         cards.addWidget(today, 1)
         root.addLayout(cards)
 
@@ -148,7 +155,7 @@ class HomePage(QWidget):
         self.level_hint.setText(tr("{xp} / {ceiling} XP to Level {next}", xp=lvl.xp, ceiling=lvl.ceiling, next=lvl.number + 1))
 
         self.streak_value.setText(count(s["streak"], "day"))
-        if s["today"]["answered"]:
+        if s["heat"].get(date.today().isoformat()):   # not s["today"]: "Reset today" keeps the streak
             self.streak_hint.setText(tr("Done for today. Keep it going tomorrow."))
         elif s["streak"]:
             self.streak_hint.setText(tr("Answer 1 question today to keep it."))
@@ -195,7 +202,7 @@ class HomePage(QWidget):
 
 
 class MaterialsPage(QWidget):
-    COLUMNS = ["File", "Subject", "Questions", "Made by", "Status", "Added"]
+    COLUMNS = ["File", "Subject", "Questions", "Learned", "Made by", "Status", "Added"]
 
     def __init__(self, controller: "Controller"):
         super().__init__()
@@ -212,10 +219,19 @@ class MaterialsPage(QWidget):
         actions.addWidget(self.folder_label)
         actions.addStretch(1)
         for text, slot in [("Open folder", self.c.open_study_folder), ("Rescan now", self.c.rescan),
-                           ("Regenerate selected", self._regenerate), ("Remove demo questions", self.c.remove_demo)]:
+                           ("Regenerate selected", self._regenerate), ("Combine folder", self._combine),
+                           ("Remove demo questions", self.c.remove_demo)]:
             button = _ghost(tr(text))
             button.clicked.connect(slot)
             actions.addWidget(button)
+            if text == "Regenerate selected":
+                button.setToolTip(tr("New questions for the selected files, different from the current ones. "
+                                     "XP and history stay."))
+            if text == "Combine folder":
+                self.combine_btn = button
+                button.setToolTip(tr("Make questions from all files of the selected file's folder together "
+                                     "(for example a lecture, a textbook chapter and notes on one topic). "
+                                     "Select a combined folder to separate it again."))
         root.addLayout(actions)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
@@ -228,9 +244,20 @@ class MaterialsPage(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for col in range(1, len(self.COLUMNS)):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.itemSelectionChanged.connect(self._update_combine_label)
         root.addWidget(self.table, 1)
 
-    def refresh(self, materials: list, folder: str, progress: dict | None = None) -> None:
+    def _selected_ids(self) -> list[int]:
+        rows = sorted({i.row() for i in self.table.selectedItems()})
+        return [self.table.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows]
+
+    def _update_combine_label(self) -> None:
+        item = self.table.item(self.table.currentRow(), 0) if self.table.selectedItems() else None
+        combined = item is not None and bool(item.data(Qt.ItemDataRole.UserRole + 1))
+        self.combine_btn.setText(tr("Separate folder") if combined else tr("Combine folder"))
+
+    def refresh(self, materials: list, folder: str, progress: dict | None = None,
+                learned: dict | None = None, threshold: int = 0) -> None:
         self.folder_label.setText(folder)
         self.table.setRowCount(len(materials))
         for r, m in enumerate(materials):
@@ -238,17 +265,29 @@ class MaterialsPage(QWidget):
             if m["status"] == "processing" and progress and m["path"] in progress:
                 done, total = progress[m["path"]]
                 status = tr("processing: part {n} of {total}", n=done + 1, total=total)
-            values = [m["title"], m["subject"], str(m["n_questions"]), tr(m["generator"]) if m["generator"] else "—", status,
+            target = db.learned_target(m["n_questions"], threshold)
+            # "12 / 18": correctly answered questions of this file; at the target it gets new ones
+            learned_text = (f"{(learned or {}).get(m['id'], 0)} / {target}"
+                            if target and m["status"] == "ready" and m["generator"] != "demo" else "—")
+            values = [m["title"], m["subject"], str(m["n_questions"]), learned_text, tr(m["generator"]) if m["generator"] else "—", status,
                       datetime.fromtimestamp(m["added_at"]).strftime("%d.%m.%Y %H:%M")]
+            combined = m["title"].endswith("/")       # a folder whose files make questions together
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, m["id"])
+                item.setData(Qt.ItemDataRole.UserRole + 1, combined)
                 self.table.setItem(r, col, item)
+        self._update_combine_label()
 
     def _regenerate(self) -> None:
-        rows = {i.row() for i in self.table.selectedItems()}
-        for r in rows:
-            self.c.regenerate(self.table.item(r, 0).data(Qt.ItemDataRole.UserRole))
+        ids = self._selected_ids()
+        if ids:
+            self.c.regenerate(ids)
+
+    def _combine(self) -> None:
+        item = self.table.item(self.table.currentRow(), 0) if self.table.selectedItems() else None
+        if item is not None:
+            self.c.toggle_combined(item.data(Qt.ItemDataRole.UserRole))
 
 
 # ---------------------------------------------------------------- window
@@ -305,7 +344,8 @@ class Dashboard(QMainWindow):
 
     def refresh(self, snapshot: dict, materials: list) -> None:
         self.home.refresh(snapshot)
-        self.materials.refresh(materials, snapshot["folder"], snapshot.get("progress"))
+        self.materials.refresh(materials, snapshot["folder"], snapshot.get("progress"),
+                               snapshot.get("learned"), snapshot.get("learn_threshold", 0))
 
     def closeEvent(self, event) -> None:
         if self.c.keep_running_in_tray():

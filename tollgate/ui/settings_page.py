@@ -125,6 +125,11 @@ class SettingsPage(QWidget):
         form.addRow(label(tr("4-option tests among new questions"), "Muted"), self.choice_ratio)
         self.per_chunk = _spin(1, 30)
         form.addRow(label(tr("Questions per ~6000 characters"), "Muted"), self.per_chunk)
+        self.regenerate_after = _spin(0, 500)
+        self.regenerate_after.setSpecialValueText(tr("never"))
+        self.regenerate_after.setToolTip(tr("When this many questions from a file are answered correctly (or all of them, "
+                                            "if it has fewer), the file gets new questions. 0 = never."))
+        form.addRow(label(tr("New questions after correct answers"), "Muted"), self.regenerate_after)
         main.body.addLayout(form)
         root.addWidget(main)
 
@@ -238,6 +243,7 @@ class SettingsPage(QWidget):
         self.skips.setValue(s.skips_per_day)
         self.choice_ratio.setValue(round(s.choice_ratio * 100))
         self.per_chunk.setValue(s.questions_per_chunk)
+        self.regenerate_after.setValue(s.regenerate_after_correct)
         self.access_code.setText(s.access_code)
         self.server_url.setText(s.server_url)
         self.api_key.setText(s.api_key)
@@ -258,6 +264,7 @@ class SettingsPage(QWidget):
             skips_per_day=self.skips.value(),
             choice_ratio=self.choice_ratio.value() / 100,
             questions_per_chunk=self.per_chunk.value(),
+            regenerate_after_correct=self.regenerate_after.value(),
             access_code=self.access_code.text().strip().upper(),
             server_url=self.server_url.text().strip(),
             api_key=self.api_key.text().strip(),
