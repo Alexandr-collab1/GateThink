@@ -56,6 +56,19 @@ UK = {
     "Type your answer and press Enter": "Введіть відповідь і натисніть Enter",
     "I don’t know": "Не знаю",
     "Check  ⏎": "Перевірити  ⏎",
+    "Skip": "Пропустити",
+    "On battery: {files} wait for the charger to become questions.": "Працює від батареї: {files} чекають на зарядку, щоб стати питаннями.",
+    "Make AI questions on battery too": "Робити питання ШІ і від батареї",
+    "Off: a laptop on battery leaves new files for when the charger is plugged in. The local AI keeps the processor busy for minutes and drains the battery.":
+        "Вимкнено: ноутбук від батареї відкладає нові файли до підключення зарядки. Локальний ШІ хвилинами навантажує процесор і розряджає батарею.",
+    "Laptop": "Ноутбук",
+    "This computer has {ram} GB of RAM: too little for a local AI. Tollgate makes questions without it.":
+        "На цьому комп'ютері {ram} ГБ оперативної пам'яті: замало для локального ШІ. Tollgate робить питання без нього.",
+    "This computer has {ram} GB of RAM: use {model} or a smaller model.":
+        "На цьому комп'ютері {ram} ГБ оперативної пам'яті: беріть {model} або меншу модель.",
+    "Skip anyway": "Все одно пропустити",
+    "needs {cost} XP": "треба {cost} XP",
+    "−{cost} XP · {left} left": "−{cost} XP · ще {left}",
     "Level {n}": "Рівень {n}",
     "Streak: {days}": "Серія: {days}",
     "Start a streak today": "Почніть серію сьогодні",
@@ -78,7 +91,24 @@ UK = {
     "Not this time": "Цього разу ні",
     "speed bonus": "бонус за швидкість",
     "no XP": "без XP",
-    "{name} is open for {minutes} min. ": "{name} відкрито на {minutes} хв. ",
+    "Easy": "Легке",
+    "Medium": "Середнє",
+    "Hard": "Складне",
+    "easy questions": "легкі питання",
+    "medium questions": "середні питання",
+    "hard questions": "складні питання",
+    "Correct: +{gain} XP · wrong or “I don’t know”: −{loss} XP": "Правильно: +{gain} XP · помилка або «Не знаю»: −{loss} XP",
+    "Skip needs {cost} XP — you have {xp}": "Пропуск коштує {cost} XP — у вас {xp}",
+    "Earn XP with correct answers to buy skips. Or press “I don’t know”.":
+        "Заробляйте XP правильними відповідями, щоб купувати пропуски. Або натисніть «Не знаю».",
+    "{name} is open for {minutes} min (+{perk} for Level {level}).": "{name} відкрито на {minutes} хв (+{perk} за рівень {level}).",
+    "{name} is open for {minutes} min.": "{name} відкрито на {minutes} хв.",
+    "Level up: Level {n}, {perk} min more free time after a correct answer.":
+        "Новий рівень {n}: на {perk} хв більше вільного часу після правильної відповіді.",
+    "Level down: Level {n}.": "Рівень знизився: тепер {n}.",
+    "{n} correct in a row: harder questions from now on.": "{n} правильні поспіль: тепер складніші питання.",
+    "{n} mistakes in a row: easier questions for now.": "{n} помилки поспіль: поки що легші питання.",
+    "Difficulty: {level}": "Складність: {level}",
     "Next review in {when}.": "Наступне повторення через {when}.",
     "{n} min": "{n} хв",
     "{n} h": "{n} год",
@@ -113,6 +143,7 @@ UK = {
         "Покладіть PDF, PPTX або DOCX у папку для навчання. Кожна підпапка стане предметом.",
     "{questions} questions · {due} due": "Питань: {questions} · на повторення: {due}",
     "mastery": "засвоєно",
+    "Easy {easy} · medium {medium} · hard {hard}": "Легкі {easy} · середні {medium} · складні {hard}",
     "Less": "Менше",
     "More": "Більше",
     "Put PDF, PPTX, DOCX, TXT or MD files into your study folder. Each subfolder is a subject, for example "
@@ -122,6 +153,34 @@ UK = {
     "Open folder": "Відкрити папку",
     "Rescan now": "Пересканувати",
     "Regenerate selected": "Переробити вибрані",
+    "Turn off selected": "Вимкнути вибрані",
+    "Turn on selected": "Увімкнути вибрані",
+    "Stop asking questions from the selected files, or ask them again. Nothing is deleted: the questions keep their progress.":
+        "Не ставити питання з вибраних файлів або знову ставити їх. Нічого не видаляється: прогрес питань зберігається.",
+    "Untick a file to stop getting questions from it.": "Зніміть позначку з файлу, щоб він більше не давав питань.",
+    "Ask questions from this source": "Ставити питання з цього джерела",
+    "off": "вимкнено",
+    "Turned off: {n} (Materials)": "Вимкнено: {n} (див. «Матеріали»)",
+    "Adaptive": "Адаптивно",
+    "Easy only": "Лише легкі",
+    "Medium only": "Лише середні",
+    "Hard only": "Лише складні",
+    "Starts with easy questions. 3 correct answers in a row bring harder questions, 2 mistakes in a row bring easier ones.":
+        "Спершу легкі питання. 3 правильні відповіді поспіль — складніші питання, 2 помилки поспіль — легші.",
+    "Only easy questions: a term, name, place or date, asked with the words of your material.":
+        "Лише легкі питання: термін, назва, місце чи дата, словами вашого матеріалу.",
+    "Only medium questions: why, what for or what happens, or one fact asked in other words.":
+        "Лише середні питання: чому, навіщо чи що відбувається, або факт іншими словами.",
+    "Only hard questions: each needs two facts from different places of your material.":
+        "Лише складні питання: кожне потребує двох фактів з різних місць матеріалу.",
+    "None of your questions is “{level}” yet, so you get the closest ones.":
+        "Серед ваших питань ще немає рівня «{level}», тож будуть найближчі за складністю.",
+    "Now: {level}.": "Зараз: {level}.",
+    "Correct +{e} / +{m} / +{h} XP (easy / medium / hard) · wrong or “I don’t know” −{le} / −{lm} / −{lh} · skip −{skip}":
+        "Правильно +{e} / +{m} / +{h} XP (легке / середнє / складне) · помилка або «Не знаю» −{le} / −{lm} / −{lh} · пропуск −{skip}",
+    "Level perk: +{n} min of free time after a correct answer": "Бонус рівня: +{n} хв вільного часу після правильної відповіді",
+    "Level 2 adds a minute of free time after every correct answer":
+        "Рівень 2 додає хвилину вільного часу після кожної правильної відповіді",
     "Combine folder": "Об'єднати папку",
     "Separate folder": "Роз'єднати папку",
     "New questions for the selected files, different from the current ones. XP and history stay.":
@@ -167,6 +226,8 @@ UK = {
         "Визначення вікон: на цій системі поки недоступне — користуйтеся «Запитай зараз»",
     "Most tolls today: {site} ({n})": "Найчастіше сьогодні: {site} ({n})",
     "No questions yet. Add study files to your folder.": "Питань ще немає. Додайте навчальні файли в папку.",
+    "Questions from all your sources are turned off. Turn some on in Materials.":
+        "Питання з усіх ваших джерел вимкнено. Увімкніть потрібні в «Матеріалах».",
     "Still making questions from {title}. They will appear when it is done.":
         "Ще готую питання з {title}. Вони з'являться, щойно обробка завершиться.",
     "Making questions from {title} (part {n} of {total})": "Готую питання з {title} (частина {n} з {total})",
@@ -199,6 +260,7 @@ UK = {
     "Speed-bonus timer": "Таймер бонусу за швидкість",
     "Skips per day": "Пропусків на день",
     "4-option tests among new questions": "Частка тестів з 4 варіантами",
+    "Question difficulty": "Складність питань",
     "Questions per ~6000 characters": "Питань на ~6000 символів",
     "New questions after correct answers": "Нові питання після правильних відповідей",
     "never": "ніколи",

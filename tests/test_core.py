@@ -82,8 +82,8 @@ class GamifyTests(unittest.TestCase):
 
     def test_xp(self):
         self.assertEqual(gamify.xp_for("correct", fast=True), 15)
-        self.assertEqual(gamify.xp_for("wrong", fast=True), 0)
-        self.assertEqual(gamify.xp_for("partial", fast=True), 0)
+        self.assertLess(gamify.xp_for("wrong", fast=True), 0)          # a mistake or "I don't know" costs XP
+        self.assertLess(gamify.xp_for("partial", fast=True), 0)
         self.assertLess(gamify.xp_for("skipped", fast=False), 0)
 
 
@@ -189,7 +189,8 @@ class GeneratorTests(unittest.TestCase):
         calls = []
         with mock.patch.object(llm, "available", return_value=True), \
              mock.patch.object(llm, "mode", return_value="direct"), \
-             mock.patch.object(llm, "generate_questions", return_value=[]):
+             mock.patch.object(llm, "generate_questions", return_value=[]), \
+             mock.patch.object(llm, "generate_hard_cards", return_value=[]):
             generator.generate(chunks, "Bio", "a.pdf", Settings(), progress=lambda d, t: calls.append((d, t)))
         self.assertEqual(calls, [(0, 3), (1, 3), (2, 3)])
 
@@ -273,7 +274,7 @@ class DatabaseTests(unittest.TestCase):
         db.add_review(qid, "skipped", -5, None, 1.0, "youtube", now - 1)
 
         settings = Settings(daily_limit=4, cooldown_minutes=0)
-        fake = SimpleNamespace(settings=settings, toll=None, last_toll_at=0.0, refresh=lambda: None)
+        fake = SimpleNamespace(settings=settings, toll=None, free_until=0.0, refresh=lambda: None)
         fake._today = lambda: Controller._today(fake)
         self.assertEqual(fake._today()["tolls"], 4)
         self.assertFalse(Controller._toll_allowed(fake, now))      # the limit is reached
@@ -448,6 +449,75 @@ class DatabaseTests(unittest.TestCase):
         db.forget_missing_materials({str(s.path) for s in scanner.sources()})
         self.assertIsNone(db.material_by_path(str(topic)))
         scanner.stop()
+
+    def test_formulas_numbers_and_give_away_questions(self):
+        material = "Newton's second law: the net force equals mass times acceleration (F = ma). g is about 9.8 m/s2."
+        self.assertTrue(generator.grounded("F=ma", material))
+        self.assertTrue(generator.grounded("9.8 m/s^2", material))
+        self.assertFalse(generator.grounded("6.67", material))
+        self.assertTrue(generator.grounded("целулоза", "Клітинна стінка рослин складається з целюлози."))   # a typo
+        self.assertFalse(generator.grounded("хітин", "Клітинна стінка рослин складається з целюлози."))
+        self.assertIsNone(generator.card({"question": "What property of objects is called inertia?", "answer": "Inertia",
+                                          "wrong_answers": [], "explanation": "", "location": ""}, "f"))
+
+    def test_self_check_compares_the_two_answers(self):
+        self.assertTrue(generator.agrees("raises interest rates", "raises its policy interest rate"))
+        self.assertTrue(generator.agrees("в мітохондріях", "Мітохондрії"))
+        self.assertTrue(generator.agrees("1945", "in 1945"))
+        self.assertTrue(generator.agrees("mitochondria", None))          # no second answer: keep
+        self.assertFalse(generator.agrees("ні, не має власної ДНК", "-"))
+        self.assertFalse(generator.agrees("Raycast", "Animation Event"))
+        self.assertTrue(generator.agrees("фіксована довжина", "- Фіксована довжина"))   # a list dash, not "-"
+        self.assertFalse(generator.agrees("Контракт", "- "))
+
+    def test_settings_with_the_old_default_model_move_to_the_new_one(self):
+        from tollgate import config, hardware
+        import json
+        with mock.patch.object(hardware, "total_memory", return_value=16 * hardware.GIB):
+            for saved, expected in [("qwen3.5:2b-q4_K_M", config.DEFAULT_LOCAL_MODEL), ("llama3.2:3b", "llama3.2:3b")]:
+                config.settings_path().write_text(json.dumps({"local_model": saved}), encoding="utf-8")
+                self.assertEqual(Settings.load().local_model, expected)
+        with mock.patch.object(hardware, "total_memory", return_value=8 * hardware.GIB):   # a laptop keeps the small one
+            config.settings_path().write_text(json.dumps({"local_model": "qwen3.5:2b-q4_K_M"}), encoding="utf-8")
+            self.assertEqual(Settings.load().local_model, "qwen3.5:2b-q4_K_M")
+        config.settings_path().unlink()
+
+    def test_first_start_picks_the_model_the_ram_can_run(self):
+        from tollgate import config, hardware
+        for gib, model, use_ai in [(16, "qwen3.5:4b", True), (7.5, "qwen3.5:2b-q4_K_M", True), (4, "qwen3.5:2b-q4_K_M", False)]:
+            if config.settings_path().exists():
+                config.settings_path().unlink()
+            with mock.patch.object(hardware, "total_memory", return_value=int(gib * hardware.GIB)):
+                settings = Settings.load()
+            self.assertEqual((settings.local_model, settings.use_local_ai), (model, use_ai), gib)
+        config.settings_path().unlink()
+
+    def test_cards_the_self_check_dashes_in_a_list_are_asked_again_alone(self):
+        cards = [{"question": f"Q{i}?", "answer": a, "explanation": f"s{i}"} for i, a in enumerate(["alpha", "beta", "gamma"])]
+        with mock.patch.object(llm, "verify_cards", side_effect=[["alpha", "-", "-"], ["beta"], ["-"]]) as verify:
+            kept = generator._self_checked(Settings(), cards)
+        self.assertEqual([c["answer"] for c in kept], ["alpha", "beta"])
+        self.assertEqual(verify.call_count, 3)
+
+    def test_a_self_check_that_answers_dash_to_everything_is_asked_card_by_card(self):
+        cards = [{"question": "Q1?", "answer": "alpha", "explanation": "s1"},
+                 {"question": "Q2?", "answer": "beta", "explanation": "s2"}]
+        with mock.patch.object(llm, "verify_cards", side_effect=[["-", "-"], ["alpha"], ["-"]]) as verify:
+            kept = generator._self_checked(Settings(), cards)
+        self.assertEqual([c["answer"] for c in kept], ["alpha"])
+        self.assertEqual(verify.call_count, 3)
+
+    def test_one_card_per_quoted_sentence(self):
+        quote = "Unity has UnityEngine.Pool.ObjectPool<T>."
+        cards = [{"question": f"Q{i}?", "answer": a, "explanation": quote} for i, a in enumerate(["ObjectPool", "T"])]
+        cards.append({"question": "Q3?", "answer": "x", "explanation": "Another sentence."})
+        self.assertEqual([c["answer"] for c in generator.one_per_fact(cards)], ["ObjectPool", "x"])
+
+    def test_filler_words_are_taken_off_answers(self):
+        for raw, clean in [("Використовувати Mathf.Clamp", "Mathf.Clamp"), ("[inertia]", "inertia"),
+                           ("Use FixedUpdate", "FixedUpdate"), ("«Руська правда»", "Руська правда")]:
+            c = generator.card({"question": "Q?", "answer": raw, "wrong_answers": [], "explanation": "", "location": ""}, "f")
+            self.assertEqual(c["answer"], clean)
 
     def test_locations_are_mapped_to_the_real_labels(self):
         labels = ["a.pdf · page 1", "a.pdf · page 9", "b.pdf · page 9", "b.pdf · page 10"]

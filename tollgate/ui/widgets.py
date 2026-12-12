@@ -1,4 +1,4 @@
-"""Reusable widgets: cards, labels, progress bars, the activity heatmap."""
+"""Reusable widgets: panels, labels, keys, progress bars, the timer ticks, the activity heatmap."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
 from ..i18n import tr
 from . import theme
@@ -22,21 +22,92 @@ class Card(QFrame):
 
 
 def label(text: str = "", name: str | None = None, size: int | None = None, bold: bool = False,
-          display: bool = False, wrap: bool = False) -> QLabel:
+          display: bool = False, wrap: bool = False, caps: bool = False) -> QLabel:
+    """caps: small capitals with a little letter spacing, like the printed labels on a device."""
     lab = QLabel(text)
     if name:
         lab.setObjectName(name)
     if display:
         lab.setFont(theme.display_font(size or 20, QFont.Weight.Bold if bold else QFont.Weight.DemiBold))
-    elif size or bold:
+    elif size or bold or caps:
         font = lab.font()
         if size:
             font.setPixelSize(size)
         if bold:
             font.setWeight(QFont.Weight.DemiBold)
         lab.setFont(font)
+    if caps:
+        font = lab.font()
+        font.setCapitalization(QFont.Capitalization.AllUppercase)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.8)
+        lab.setFont(font)
     lab.setWordWrap(wrap)
     return lab
+
+
+class Screen(QFrame):
+    """The dark display: numbers that matter (XP, level, timer) sit here."""
+
+    def __init__(self, parent: QWidget | None = None, padding: int = 18, spacing: int = 24):
+        super().__init__(parent)
+        self.setObjectName("Screen")
+        self.body = QHBoxLayout(self)
+        self.body.setContentsMargins(padding, padding - 4, padding, padding - 4)
+        self.body.setSpacing(spacing)
+
+
+class KeyButton(QPushButton):
+    """A button drawn like a hardware key: a small printed hint above the action ("ENTER", "−7 XP")."""
+
+    def __init__(self, text: str, hint: str = "", name: str | None = None, width: int = 150, height: int = 84):
+        super().__init__()
+        if name:
+            self.setObjectName(name)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumSize(width, height)
+        self.setAccessibleName(f"{text} ({hint})" if hint else text)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(0)
+        self.hint = label(hint, "KeyHint", caps=True)
+        self.label = label(text, size=15, bold=True)
+        layout.addWidget(self.hint)
+        layout.addStretch(1)
+        layout.addWidget(self.label)
+
+    def set_text(self, text: str, hint: str | None = None) -> None:
+        self.label.setText(text)
+        if hint is not None:
+            self.hint.setText(hint)
+
+
+class TickBar(QWidget):
+    """A row of short ticks, like the level meter of a synthesizer; value 0–1000 as in QProgressBar."""
+
+    def __init__(self, ticks: int = 30, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.ticks = ticks
+        self._value = 1000
+        self.setFixedHeight(10)
+        self.setMinimumWidth(ticks * 6)
+
+    def setValue(self, value: int) -> None:
+        self._value = max(0, min(1000, value))
+        self.update()
+
+    def value(self) -> int:
+        return self._value
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setPen(Qt.PenStyle.NoPen)
+        gap = 3.0
+        width = (self.width() - gap * (self.ticks - 1)) / self.ticks
+        lit = round(self.ticks * self._value / 1000)
+        for i in range(self.ticks):
+            p.setBrush(QColor(theme.TEXT if i < lit else theme.TRACK))
+            p.drawRect(QRectF(i * (width + gap), 0, width, self.height()))
+        p.end()
 
 
 def icon_label(pixmap: QPixmap) -> QLabel:
@@ -107,7 +178,6 @@ class Heatmap(QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         total = self.weeks * 7
         start = date.today() - timedelta(days=total - 1)
@@ -116,7 +186,7 @@ class Heatmap(QWidget):
             day = (start + timedelta(days=i)).isoformat()
             p.setBrush(QColor(theme.HEAT[self._level(self.counts.get(day, 0))]))
             x, y = (i // 7) * step, (i % 7) * step
-            p.drawRoundedRect(QRectF(x, y, self.CELL, self.CELL), 4, 4)
+            p.drawRect(QRectF(x, y, self.CELL, self.CELL))
         p.end()
 
 
@@ -130,7 +200,7 @@ def heat_legend() -> QWidget:
     for color in theme.HEAT:
         swatch = QLabel()
         swatch.setFixedSize(12, 12)
-        swatch.setStyleSheet(f"background: {color}; border-radius: 3px;")
+        swatch.setStyleSheet(f"background: {color};")
         layout.addWidget(swatch)
     layout.addWidget(label(tr("More"), "Muted", 12))
     layout.addStretch(1)

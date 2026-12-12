@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import db
+from . import db, hardware, llm
 from .config import Settings
 from .extract import SUPPORTED, Chunk, extract
 from .generator import generate
@@ -96,6 +96,7 @@ class MaterialScanner(QObject):
         self._progress: dict[str, tuple[int, int]] = {}   # path -> (parts done, parts in total)
         self._avoid: dict[str, list[str]] = {}               # path -> previous questions not to repeat
         self.file_count = 0                                  # files found by the last scan (for the dashboard)
+        self.waiting_for_power = 0                           # new files left for later: a laptop on battery
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.scan)
 
@@ -145,23 +146,44 @@ class MaterialScanner(QObject):
             result.append(Source(folder, subject_for(folder / "_", root), folder_signature(members), members))
         return result
 
-    def scan(self) -> None:
+    def scan(self, force: bool = False) -> None:
+        """force: the user asked for it (regenerate), so a laptop on battery does it too."""
         files = self.files()
         self.file_count = len(files)
         sources = self.sources(files)
         if db.forget_missing_materials({str(s.path) for s in sources}):
             self.changed.emit()
         known = {row["path"]: row for row in db.list_materials()}   # one query instead of one per file
+        wait = not force and self._wait_for_power()
+        waiting = 0
         for source in sources:
             key = str(source.path)
             row = known.get(key)
             if row and row["mtime"] == source.signature and row["status"] != "processing":
+                continue
+            if wait:
+                waiting += 1
                 continue
             with self._lock:
                 if key in self._busy:
                     continue
                 self._busy.add(key)
             self._pool.submit(self._process, source.path, source.subject, source.signature, source.files)
+        if waiting != self.waiting_for_power:
+            self.waiting_for_power = waiting
+            self.changed.emit()
+
+    def _wait_for_power(self) -> bool:
+        """A laptop on battery makes no new questions with the local AI: it takes all the processor for minutes
+        and drains the battery. The files are picked up by the first scan after the charger is plugged in."""
+        if self.settings.ai_on_battery or not hardware.on_battery():
+            return False
+        return llm.mode(self.settings) == "local"
+
+    def busy(self) -> bool:
+        """True while files are being turned into questions (the local AI then answers other requests slowly)."""
+        with self._lock:
+            return bool(self._busy)
 
     def is_busy(self, path: str) -> bool:
         with self._lock:
@@ -194,7 +216,7 @@ class MaterialScanner(QObject):
             redo += 1
         self.changed.emit()
         if redo:
-            self.scan()
+            self.scan(force=True)
         return redo
 
     def _process(self, path: Path, subject: str, mtime: float, files: list[Path] | None = None) -> None:

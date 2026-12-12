@@ -12,7 +12,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from . import activity, db, gamify, grader, i18n, llm, scheduler
+from . import activity, db, difficulty, gamify, grader, i18n, llm, scheduler
 from .config import Settings
 from .i18n import count, tr
 from .generator import demo_questions
@@ -38,7 +38,8 @@ class Controller(QObject):
 
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="grader")
         self.toll: TollWindow | None = None
-        self.last_toll_at = db.last_review_time()   # so a restart does not reset the free time
+        # no tolls until then: the free time after the last toll (a restart does not reset it)
+        self.free_until = db.last_review_time() + self.settings.cooldown_minutes * 60
 
         self.dashboard = Dashboard(self)
         self.tray = Tray(self) if QSystemTrayIcon.isSystemTrayAvailable() else None
@@ -110,7 +111,7 @@ class Controller(QObject):
             return False
         if self.settings.paused_until > now:
             return False
-        if now - self.last_toll_at < self.settings.cooldown_minutes * 60:
+        if now < self.free_until:
             return False
         return self._today()["tolls"] < self.settings.daily_limit
 
@@ -125,12 +126,19 @@ class Controller(QObject):
             self.show_toll(None, force=True)
 
     def show_toll(self, trigger: str | None, force: bool) -> None:
-        question = db.next_question(force=force)
+        mode = self.settings.difficulty
+        question = db.next_question(force=force, off=self.settings.disabled_sources,
+                                    level=difficulty.target(mode, self.settings.adaptive_level),
+                                    strict=difficulty.strict(mode))
         if question is None:
             if force:
                 busy = [row["title"] for row in db.list_materials() if row["status"] == "processing"]
-                self._tell(tr("Still making questions from {title}. They will appear when it is done.", title=busy[0])
-                           if busy else tr("No questions yet. Add study files to your folder."))
+                if busy:
+                    self._tell(tr("Still making questions from {title}. They will appear when it is done.", title=busy[0]))
+                elif db.question_count():
+                    self._tell(tr("Questions from all your sources are turned off. Turn some on in Materials."))
+                else:
+                    self._tell(tr("No questions yet. Add study files to your folder."))
             return
         today = self._today()
         ctx = TollContext(
@@ -141,9 +149,10 @@ class Controller(QObject):
             skips_left=max(0, self.settings.skips_per_day - today["skipped"]),
             timer_seconds=self.settings.timer_seconds,
             unlock_minutes=self.settings.cooldown_minutes,
+            adaptive=(self.settings.adaptive_level, self.settings.adaptive_streak) if mode == "adaptive" else None,
         )
         settings = replace(self.settings)  # snapshot for the worker thread
-        self.toll = TollWindow(question, ctx, lambda q, a: grader.grade_text(q, a, settings), self.executor)
+        self.toll = TollWindow(question, ctx, lambda q, a: grader.grade_text(q, a, settings, ai=not self.scanner.busy()), self.executor)
         self.toll.finished.connect(lambda result, q=question: self._toll_finished(q, result))
         self.toll.present()
 
@@ -151,9 +160,16 @@ class Controller(QObject):
         now = time.time()
         scheduler.review(question, result["verdict"], now)
         db.update_schedule(question)
-        db.add_review(question.id, result["verdict"], result["xp"], result["user_answer"],
+        xp = max(result["xp"], -db.total_xp())          # a loss never takes the total below 0
+        db.add_review(question.id, result["verdict"], xp, result["user_answer"],
                       result["seconds"], result["trigger"], now)
-        self.last_toll_at = now
+        self.free_until = now + result.get("free_minutes", self.settings.cooldown_minutes) * 60
+        if self.settings.difficulty == "adaptive" and result["verdict"] != "skipped":
+            level, streak = difficulty.adapt(self.settings.adaptive_level, self.settings.adaptive_streak,
+                                             result["verdict"])
+            if (level, streak) != (self.settings.adaptive_level, self.settings.adaptive_streak):
+                self.settings.adaptive_level, self.settings.adaptive_streak = level, streak
+                self.settings.save()
         if result["verdict"] == "correct" and question.material_id is not None:
             self._new_questions_when_learned(question.material_id)
         # The signal comes from inside the window's own click handler: let Qt delete it
@@ -175,6 +191,26 @@ class Controller(QObject):
         Answers, XP, streak and the heatmap are kept."""
         self.settings.day_reset_at = time.time()
         self.settings.save()
+        self.refresh()
+
+    def set_difficulty(self, mode: str) -> None:
+        """Question difficulty from the Home page, the tray or Settings: applies to the next toll."""
+        if mode not in difficulty.MODES or mode == self.settings.difficulty:
+            return
+        self.settings.difficulty = mode
+        self.settings.save()
+        self.refresh()
+
+    def set_sources_enabled(self, material_ids: list[int], enabled: bool) -> None:
+        """Turn questions from these files (or combined folders, or the demo) on or off. Nothing is deleted:
+        turned-off questions keep their schedule and come back when the source is turned on again."""
+        paths = {row["path"] for row in map(db.material_by_id, material_ids) if row is not None}
+        off = [p for p in self.settings.disabled_sources if p not in paths]
+        if not enabled:
+            off += sorted(paths)
+        if off != self.settings.disabled_sources:
+            self.settings.disabled_sources = off
+            self.settings.save()
         self.refresh()
 
     def toggle_pause(self) -> None:
@@ -257,7 +293,7 @@ class Controller(QObject):
             message = tr("{folder}: making questions from all its files together.", folder=path.parent.name)
         self.settings.combined_folders = folders
         self.settings.save()
-        self.scanner.scan()
+        self.scanner.scan(force=True)               # asked for now, even on battery
         self.refresh()
         self._tell(message)
 
@@ -317,9 +353,16 @@ class Controller(QObject):
         per_day = db.answered_per_day(400)
         subjects: dict[str, dict] = {}
         due_total = 0
+        off = set(self.settings.disabled_sources)
         for row in db.all_questions_for_subject_stats(now):     # one query for mastery and due counts
-            s = subjects.setdefault(row["subject"], {"name": row["subject"], "questions": 0, "recall": 0.0, "due": 0})
+            s = subjects.setdefault(row["subject"], {"name": row["subject"], "questions": 0, "recall": 0.0, "due": 0,
+                                                     "off": 0,
+                                                     "levels": {difficulty.EASY: 0, difficulty.MEDIUM: 0, difficulty.HARD: 0}})
+            if row["path"] in off:          # a turned-off source: not asked, not counted as waiting
+                s["off"] += 1
+                continue
             s["questions"] += 1
+            s["levels"][row["level"]] = s["levels"].get(row["level"], 0) + 1
             s["due"] += row["due"]
             due_total += row["due"]
             s["recall"] += scheduler.recall_probability(row["interval_days"], row["last_review_at"], now)
@@ -338,6 +381,9 @@ class Controller(QObject):
         n_files = self.scanner.file_count        # from the last scan: no folder walk on every refresh
         top = db.top_trigger_today()
         processing = self._processing_lines(materials)
+        if self.scanner.waiting_for_power:
+            processing.append(tr("On battery: {files} wait for the charger to become questions.",
+                                 files=count(self.scanner.waiting_for_power, "file")))
         lines = [
             *processing,
             tr("Study folder: {folder} ({files})", folder=self.settings.study_folder, files=count(n_files, "file")),
@@ -363,6 +409,9 @@ class Controller(QObject):
             "progress": self.scanner.progress(),
             "learned": db.learned_counts(),
             "learn_threshold": self.settings.regenerate_after_correct,
+            "difficulty": self.settings.difficulty,
+            "adaptive_level": self.settings.adaptive_level,
+            "disabled": off,
             "processing": processing,
         }
 
@@ -376,6 +425,7 @@ class Controller(QObject):
         self._upgrade_when_ai_appears(llm.mode(self.settings))
         if self.tray:
             self.tray.set_paused(self.settings.paused_until > time.time())
+            self.tray.set_difficulty(self.settings.difficulty)
         if not self.dashboard.isVisible():
             return          # in the tray: nothing to draw; show_dashboard() redraws
         materials = db.list_materials()

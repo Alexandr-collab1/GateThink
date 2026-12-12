@@ -150,14 +150,18 @@ CARD_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
+                # order matters for small models: first the place, the kind of card and the exact sentence(s),
+                # then a question whose answer is in them. "level" is the model's intent only: the app measures
+                # each card's real difficulty itself (generator.level_of)
                 "properties": {
+                    "location": {"type": "string"},
+                    "level": {"type": "string", "enum": ["easy", "medium"]},
+                    "explanation": {"type": "string"},
                     "question": {"type": "string"},
                     "answer": {"type": "string"},
                     "wrong_answers": {"type": "array", "items": {"type": "string"}},
-                    "explanation": {"type": "string"},
-                    "location": {"type": "string"},
                 },
-                "required": ["question", "answer", "wrong_answers", "explanation", "location"],
+                "required": ["location", "level", "explanation", "question", "answer", "wrong_answers"],
                 "additionalProperties": False,
             },
         }
@@ -173,19 +177,26 @@ Each card is shown alone, as a short break between other activities, so it must 
 Rules:
 - Use only facts stated in the material. Do not add outside knowledge.
 - Write every field in the language named in the request.
-- One card per important fact, term, definition, cause or relationship. Skip trivia such as page numbers or author names.
-- question: never mention "the text", "the lecture" or "the slide".
-- answer: the correct answer in 1 to 4 words, taken from the material where possible, with no final period.
-- wrong_answers: exactly 3 answers of the same type and similar length that are clearly wrong according to the material.
-- explanation: one sentence from the material that shows why the answer is right.
-- location: the [label] the fact comes from, copied exactly without the brackets, for example "page 12" or "slide 3".
-- Questions in the material are exercises, not facts: do not copy them. Use only facts the material states."""
+- One card per important fact, term, definition, cause or relationship. Skip trivia such as page numbers, author names, course logistics or grading.
+- Make about half of the cards easy and half medium.
+  easy: one fact, asked with the words of its sentence.
+  medium: one fact, asked in your own words: a cause, purpose, result or example that the sentence states. Do not copy the sentence's words into the question.
+- Work in this order for every card:
+  1. location: the [label] the fact comes from, copied exactly without the brackets, for example "page 12" or "slide 3".
+  2. level: easy or medium.
+  3. explanation: copy one sentence from the material character for character, as it is written there: do not reword, shorten, translate or join sentences. It must contain the answer. A program compares it with the material and throws the card away if the sentence was changed.
+  4. question: a clear question that this sentence answers. Never mention "the text", "the lecture" or "the slide".
+  5. answer: only the term, name or value itself in 1 to 4 words, copied word for word from that sentence (also for medium cards), with no final period. Do not start it with a verb such as "use".
+  6. wrong_answers: exactly 3 answers of the same type and similar length that are clearly wrong according to the material.
+- Questions in the material are exercises, not facts: do not copy them. Use only facts the material states.
+- If the material has fewer clear facts than requested, write fewer cards. Never invent a fact to reach the number."""
 
 LANGUAGE_NAMES = {"uk": "Ukrainian", "en": "English"}
 
 
 def generate_questions(settings: Settings, subject: str, title: str, material: str,
-                       n: int, language: str, avoid: Collection[str] = (), combined: bool = False) -> list[dict]:
+                       n: int, language: str, avoid: Collection[str] = (), combined: bool = False,
+                       temperature: float = 0.2) -> list[dict]:
     """Return raw cards: question, answer, wrong_answers, explanation, location.
 
     avoid: questions the student already knows; the model is asked for different facts.
@@ -212,9 +223,58 @@ def generate_questions(settings: Settings, subject: str, title: str, material: s
         user += ("\n\nThe student already knows the answers to these questions. Ask about other facts, "
                  f"or ask about the same facts in a different way:\n{listing}")
     if current == "local":
-        data = _local(settings, GENERATE_SYSTEM, user, CARD_SCHEMA, timeout=300.0)
+        data = _local(settings, GENERATE_SYSTEM, user, CARD_SCHEMA, timeout=300.0, temperature=temperature)
     else:
         data = _structured_call(settings, GENERATE_SYSTEM, user, CARD_SCHEMA, effort="medium", max_tokens=16000)
+    return data.get("cards", [])
+
+
+# ---------------------------------------------------------------- hard cards: two facts
+
+# The app picks pairs of sentences that share a term and quotes them itself; the model only writes a question
+# that needs both. Asked for "hard" cards in the general request, a 4B model wrote almost none, and those few
+# were two answers glued together.
+HARD_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cards": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "pair": {"type": "integer"},
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "wrong_answers": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["pair", "question", "answer", "wrong_answers"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["cards"],
+    "additionalProperties": False,
+}
+
+HARD_SYSTEM = """You write hard flashcards that connect two facts from a student's study material.
+
+Each numbered pair has sentence A and sentence B. For every pair write one card:
+- answer: a term, name or value of 1 to 4 words copied word for word from one sentence, with no final period.
+- question: ask for that answer, but name the thing it is about by the fact from the OTHER sentence, so the student must know both facts. The question must make sense on its own: never mention "sentence A", "the text" or "the lecture".
+- wrong_answers: exactly 3 answers of the same type and similar length that are wrong according to the sentences.
+Example. A: "The Danube flows through Vienna." B: "Vienna is the capital of Austria." Card: question "Which river flows through the capital of Austria?", answer "Danube", wrong_answers ["Rhine", "Elbe", "Vistula"].
+Use only facts from the two sentences. If a pair has no sensible connection, write "-" as its question."""
+
+
+def generate_hard_cards(settings: Settings, pairs: list[tuple[str, str]], language: str) -> list[dict]:
+    """One card per pair of sentences: pair (1-based), question, answer, wrong_answers."""
+    lang = LANGUAGE_NAMES.get(language, "the same language as the sentences")
+    listing = "\n".join(f"{i + 1}. A: {a}\n   B: {b}" for i, (a, b) in enumerate(pairs))
+    user = f"Language: {lang}. Write every question and answer in {lang}.\n\nPairs:\n{listing}"
+    if mode(settings) == "local":
+        data = _local(settings, HARD_SYSTEM, user, HARD_SCHEMA, timeout=180.0, temperature=0.2)
+    else:
+        data = _structured_call(settings, HARD_SYSTEM, user, HARD_SCHEMA, effort="medium", max_tokens=8000)
     return data.get("cards", [])
 
 
@@ -227,8 +287,8 @@ VERIFY_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"card": {"type": "integer"}, "supported": {"type": "boolean"}},
-                "required": ["card", "supported"],
+                "properties": {"card": {"type": "integer"}, "answer": {"type": "string"}},
+                "required": ["card", "answer"],
                 "additionalProperties": False,
             },
         }
@@ -237,24 +297,76 @@ VERIFY_SCHEMA = {
     "additionalProperties": False,
 }
 
-VERIFY_SYSTEM = """You check flashcards against a student's study material.
+VERIFY_SYSTEM = """Each numbered item has one or two sentences from a student's study material and a question.
 
-For each numbered card, decide whether the material directly states that the given answer is the correct answer to the question.
-supported = false when the material says something different, when the answer belongs to a different fact, or when the material does not mention it. Judge only by the material, not by general knowledge.
-Return one result for every card."""
+Answer every question in 1 to 4 words using only its own sentences, with words from them.
+If they do not answer the question, answer "-". Do not use general knowledge.
+Return one result for every item."""
 
 
-def verify_cards(settings: Settings, material: str, cards: list[dict]) -> list[bool]:
-    """A second pass of the local model over its own cards; True = the material supports the answer."""
-    listing = "\n".join(f"{i + 1}. Question: {c['question']}\n   Answer: {c['answer']}" for i, c in enumerate(cards))
-    user = f"<material>\n{material}\n</material>\n\nCards:\n{listing}"
-    data = _local(settings, VERIFY_SYSTEM, user, VERIFY_SCHEMA, timeout=180.0, temperature=0.0)
-    verdicts = [True] * len(cards)            # a card the model skipped is kept
+def verify_cards(settings: Settings, cards: list[dict]) -> list[str | None]:
+    """The local model answers each card's question again, from the card's quoted sentence alone.
+
+    Returns its answers (None where it gave none); the caller compares them with the cards' answers.
+    A 2B model asked "is this card supported?" rejected most correct cards; answering a question
+    from one sentence is easy for it, so a different answer is a reliable sign of a bad card.
+    """
+    listing = "\n".join(f"{i + 1}. Sentence: {c.get('explanation') or '-'}\n   Question: {c['question']}"
+                        for i, c in enumerate(cards))
+    data = _local(settings, VERIFY_SYSTEM, f"Items:\n{listing}", VERIFY_SCHEMA, timeout=180.0, temperature=0.0)
+    answers: list[str | None] = [None] * len(cards)
     for r in data.get("results", []):
         index = r.get("card")
-        if isinstance(index, int) and 1 <= index <= len(cards) and r.get("supported") is False:
-            verdicts[index - 1] = False
-    return verdicts
+        if isinstance(index, int) and 1 <= index <= len(cards) and isinstance(r.get("answer"), str):
+            answers[index - 1] = r["answer"]
+    return answers
+
+
+# ---------------------------------------------------------------- the test, solved by the model
+
+OPTIONS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"item": {"type": "integer"},
+                               "correct": {"type": "array", "items": {"type": "string", "enum": ["A", "B", "C", "D"]}}},
+                "required": ["item", "correct"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["results"],
+    "additionalProperties": False,
+}
+
+OPTIONS_SYSTEM = """Each numbered item has sentences from a student's study material, a question and options A to D.
+
+For every item list ALL options that are a correct answer to the question according to the sentences: also an option that says the same thing in other words, or names a part or an example of the correct answer. An option is correct only if the sentences support it; do not use general knowledge.
+Return one result for every item."""
+
+
+def correct_options(settings: Settings, items: list[tuple[str, str, list[str]]]) -> list[set[int] | None]:
+    """The model takes each test as a student would: (sentences, question, 4 options) -> indexes of every option it
+    finds correct (None where it gave no result). The caller drops "wrong" options the model picks: a synonym of
+    the right answer ("Buy fewer goods" next to "They spend less money") passes every check on words."""
+    listing = "\n".join(
+        f"{i + 1}. Sentences: {quote}\n   Question: {question}\n" +
+        "\n".join(f"   {'ABCD'[j]}. {o}" for j, o in enumerate(options))
+        for i, (quote, question, options) in enumerate(items))
+    if mode(settings) == "local":
+        data = _local(settings, OPTIONS_SYSTEM, f"Items:\n{listing}", OPTIONS_SCHEMA, timeout=180.0, temperature=0.0)
+    else:
+        data = _structured_call(settings, OPTIONS_SYSTEM, f"Items:\n{listing}", OPTIONS_SCHEMA, effort="low",
+                                max_tokens=4000)
+    picked: list[set[int] | None] = [None] * len(items)
+    for r in data.get("results", []):
+        index = r.get("item")
+        if isinstance(index, int) and 1 <= index <= len(items) and isinstance(r.get("correct"), list):
+            picked[index - 1] = {"ABCD".index(x) for x in r["correct"] if x in ("A", "B", "C", "D")}
+    return picked
 
 
 # ---------------------------------------------------------------- grading

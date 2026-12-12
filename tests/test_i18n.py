@@ -31,11 +31,13 @@ class I18nTests(unittest.TestCase):
 
     def test_dynamic_strings_are_translated(self):
         # passed to tr() through variables: nav names, level titles, verdict titles, table values
+        from tollgate.difficulty import MODE_HINTS, MODE_NAMES, NAMES, PLURAL
         from tollgate.gamify import TITLES
         dynamic = ["Home", "Materials", "Settings", "Correct", "Almost", "Not this time", "File", "Subject",
                    "Questions", "Learned", "Made by", "Status", "Added", "ready", "processing", "empty", "error",
                    "local AI", "offline", "demo", "Open folder", "Rescan now", "Regenerate selected", "Combine folder",
-                   "Remove demo questions", *TITLES]
+                   "Remove demo questions", *TITLES, *NAMES.values(), *PLURAL.values(),
+                   *MODE_NAMES.values(), *MODE_HINTS.values(), "Turn off selected"]
         self.assertEqual([s for s in dynamic if s not in i18n.UK], [])
 
     def test_ukrainian_plurals(self):

@@ -10,7 +10,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QVBoxLayout, QWidget)
 
-from .. import i18n, llm, local_ai
+from .. import difficulty, hardware, i18n, llm, local_ai
+from ..config import DEFAULT_LOCAL_MODEL
 from ..i18n import tr
 from .widgets import Card, label
 
@@ -38,7 +39,22 @@ def _spin(lo: int, hi: int, suffix: str = "") -> QSpinBox:
     box.setRange(lo, hi)
     box.setSuffix(suffix)
     box.setMinimumWidth(140)
+    editor = box.findChild(QLineEdit)
+    if editor is not None:
+        editor.setTextMargins(8, 0, 0, 0)    # the style sheet's padding does not reach the number
     return box
+
+
+def memory_hint(total: int | None = None) -> str:
+    """Which local model this computer's RAM can run (a small laptop freezes with the big one)."""
+    total = hardware.total_memory() if total is None else total
+    if total is None:
+        return ""
+    ram = f"{total / hardware.GIB:.1f}".rstrip("0").rstrip(".")
+    model = hardware.recommended_model(total)
+    if model is None:
+        return tr("This computer has {ram} GB of RAM: too little for a local AI. Tollgate makes questions without it.", ram=ram)
+    return tr("This computer has {ram} GB of RAM: use {model} or a smaller model.", ram=ram, model=model)
 
 
 def local_ai_message(settings) -> str:
@@ -62,7 +78,7 @@ class SettingsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 8, 32, 32)
         root.setSpacing(14)
-        root.addWidget(label(tr("Settings"), display=True, size=22))
+        root.addWidget(label(tr("Settings"), "Eyebrow", caps=True))
 
         # ---- interface language
         lang = Card(spacing=12, padding=24)
@@ -94,6 +110,11 @@ class SettingsPage(QWidget):
         row.addWidget(check_ai)
         row.addWidget(self.download)
         form.addRow(label(tr("Model"), "Muted"), row)
+        form.addRow(QLabel(""), label(memory_hint(), "Dim", 12, wrap=True))
+        self.ai_on_battery = QCheckBox(tr("Make AI questions on battery too"))
+        self.ai_on_battery.setToolTip(tr("Off: a laptop on battery leaves new files for when the charger is plugged in. "
+                                         "The local AI keeps the processor busy for minutes and drains the battery."))
+        form.addRow(label(tr("Laptop"), "Muted"), self.ai_on_battery)
         self.ai_status = label("", "Muted", 13, wrap=True)
         self.ai_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addRow(QLabel(""), self.ai_status)
@@ -121,6 +142,12 @@ class SettingsPage(QWidget):
         form.addRow(label(tr("Speed-bonus timer"), "Muted"), self.timer)
         self.skips = _spin(0, 50)
         form.addRow(label(tr("Skips per day"), "Muted"), self.skips)
+        self.difficulty = QComboBox()
+        for mode in difficulty.MODES:
+            self.difficulty.addItem(tr(difficulty.MODE_NAMES[mode]), mode)
+        self.difficulty.setMinimumWidth(320)
+        self.difficulty.setToolTip("\n".join(tr(difficulty.MODE_HINTS[mode]) for mode in difficulty.MODES))
+        form.addRow(label(tr("Question difficulty"), "Muted"), self.difficulty)
         self.choice_ratio = _spin(0, 100, " %")
         form.addRow(label(tr("4-option tests among new questions"), "Muted"), self.choice_ratio)
         self.per_chunk = _spin(1, 30)
@@ -234,6 +261,7 @@ class SettingsPage(QWidget):
         s = self.c.settings
         self.language.setCurrentIndex(max(0, self.language.findData(s.ui_language or i18n.current())))
         self.use_local.setChecked(s.use_local_ai)
+        self.ai_on_battery.setChecked(s.ai_on_battery)
         self.local_model.setText(s.local_model)
         self.folder.setText(s.study_folder)
         self.triggers.setText(", ".join(s.triggers))
@@ -241,6 +269,7 @@ class SettingsPage(QWidget):
         self.cooldown.setValue(s.cooldown_minutes)
         self.timer.setValue(s.timer_seconds)
         self.skips.setValue(s.skips_per_day)
+        self.difficulty.setCurrentIndex(max(0, self.difficulty.findData(s.difficulty)))
         self.choice_ratio.setValue(round(s.choice_ratio * 100))
         self.per_chunk.setValue(s.questions_per_chunk)
         self.regenerate_after.setValue(s.regenerate_after_correct)
@@ -255,13 +284,15 @@ class SettingsPage(QWidget):
         self.c.update_settings(
             ui_language=self.language.currentData(),
             use_local_ai=self.use_local.isChecked(),
-            local_model=self.local_model.text().strip() or "qwen3.5:2b-q4_K_M",
+            ai_on_battery=self.ai_on_battery.isChecked(),
+            local_model=self.local_model.text().strip() or DEFAULT_LOCAL_MODEL,
             study_folder=self.folder.text().strip() or self.c.settings.study_folder,
             triggers=[t.strip() for t in self.triggers.text().split(",") if t.strip()],
             daily_limit=self.daily_limit.value(),
             cooldown_minutes=self.cooldown.value(),
             timer_seconds=self.timer.value(),
             skips_per_day=self.skips.value(),
+            difficulty=self.difficulty.currentData(),
             choice_ratio=self.choice_ratio.value() / 100,
             questions_per_chunk=self.per_chunk.value(),
             regenerate_after_correct=self.regenerate_after.value(),

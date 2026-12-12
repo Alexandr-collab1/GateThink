@@ -13,8 +13,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Iterator
+from typing import Collection, Iterator
 
+from . import difficulty
 from .config import db_path
 
 SCHEMA = """
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS questions (
     reps INTEGER NOT NULL DEFAULT 0,
     lapses INTEGER NOT NULL DEFAULT 0,
     last_review_at REAL,
-    suspended INTEGER NOT NULL DEFAULT 0
+    suspended INTEGER NOT NULL DEFAULT 0,
+    level INTEGER NOT NULL DEFAULT 2   -- difficulty of the question itself: 1 easy | 2 medium | 3 hard
 );
 CREATE INDEX IF NOT EXISTS idx_questions_due ON questions(suspended, due_at);
 CREATE TABLE IF NOT EXISTS reviews (
@@ -84,6 +86,32 @@ def init() -> None:
     with connect() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(questions)")}
+        if "level" not in columns:      # a database from before difficulty levels
+            conn.execute("ALTER TABLE questions ADD COLUMN level INTEGER NOT NULL DEFAULT 2")
+        if conn.execute("PRAGMA user_version").fetchone()[0] < LEVELS_VERSION:
+            _measure_levels(conn)
+            conn.execute(f"PRAGMA user_version = {LEVELS_VERSION}")
+
+
+LEVELS_VERSION = 3      # 2: levels measured from the text; 3: why / what for / what happens count as medium
+
+
+def _measure_levels(conn: sqlite3.Connection) -> None:
+    """Older questions get their difficulty from their own text, the same way new ones do."""
+    from .generator import demo_level, level_of   # generator imports the AI modules: only when needed
+    rows = conn.execute("""SELECT q.id, q.question, q.answer, q.explanation, m.generator FROM questions q
+                           LEFT JOIN materials m ON m.id = q.material_id""").fetchall()
+    levels = []
+    for r in rows:
+        if r["generator"] == "offline":         # built-in questions copy the material's sentences
+            level = difficulty.EASY
+        elif r["generator"] == "demo":
+            level = demo_level(r["question"])
+        else:
+            level = level_of(r["question"], r["answer"], r["explanation"] or "")
+        levels.append((level, r["id"]))
+    conn.executemany("UPDATE questions SET level = ? WHERE id = ?", levels)
 
 
 # ---------------------------------------------------------------- questions
@@ -107,6 +135,7 @@ class Question:
     reps: int
     lapses: int
     last_review_at: float | None
+    level: int = difficulty.MEDIUM      # difficulty of the question itself: difficulty.EASY / MEDIUM / HARD
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Question":
@@ -127,11 +156,13 @@ class Question:
             reps=row["reps"],
             lapses=row["lapses"],
             last_review_at=row["last_review_at"],
+            level=row["level"],
         )
 
 
 def add_questions(material_id: int | None, subject: str, items: list[dict], now: float | None = None) -> int:
-    """Insert generated questions. Each item: kind, question, answer, options?, correct_index?, explanation?, source?"""
+    """Insert generated questions. Each item: kind, question, answer, options?, correct_index?, explanation?,
+    source?, level? (difficulty.EASY / MEDIUM / HARD, medium when unknown)."""
     now = now or time.time()
     rows = []
     for i, item in enumerate(items):
@@ -148,31 +179,55 @@ def add_questions(material_id: int | None, subject: str, items: list[dict], now:
                 item.get("source"),
                 now,
                 now + i,  # keep the material's order when they become due
+                item.get("level") or difficulty.MEDIUM,
             )
         )
     with connect() as conn:
         conn.executemany(
             """INSERT INTO questions (material_id, subject, kind, question, answer, options,
-                   correct_index, explanation, source, created_at, due_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   correct_index, explanation, source, created_at, due_at, level)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             rows,
         )
     return len(rows)
 
 
-def next_question(now: float | None = None, force: bool = False) -> Question | None:
-    """The most overdue question; with force=True the soonest one even if not due yet."""
+def _sources_on(off: Collection[str]) -> tuple[str, list]:
+    """SQL condition that leaves out questions of the turned-off sources (material paths)."""
+    if not off:
+        return "", []
+    marks = ", ".join("?" * len(off))
+    return (f" AND (material_id IS NULL OR material_id NOT IN (SELECT id FROM materials WHERE path IN ({marks})))",
+            list(off))
+
+
+def next_question(now: float | None = None, force: bool = False, off: Collection[str] = (),
+                  level: int | None = None, strict: bool = False) -> Question | None:
+    """The most overdue question; with force=True ("Ask me now") one that is not due yet, if nothing is.
+
+    off: paths of sources whose questions are turned off (Settings.disabled_sources).
+    level: the difficulty to ask. strict=True: only that level, unless the user has no question of it at all
+    (then the nearest level); strict=False: the nearest level, but a due question of another level comes before
+    a question that is not due (otherwise "Ask me now" kept showing the same few easy questions).
+    Not due: the one asked longest ago first, so the same question does not come back again and again.
+    """
     now = now or time.time()
+    skip, params = _sources_on(off)
+    where, args = (f"suspended = 0{skip}", params) if force else (f"suspended = 0 AND due_at <= ?{skip}", [now, *params])
+    # due first, by how overdue; then the rest by when it was last asked
+    due_first = "due_at > ?, CASE WHEN due_at > ? THEN COALESCE(last_review_at, 0) ELSE due_at END"
     with connect() as conn:
-        if force:
-            row = conn.execute(
-                "SELECT * FROM questions WHERE suspended = 0 ORDER BY due_at LIMIT 1"
-            ).fetchone()
+        if level and strict and conn.execute(
+                f"SELECT 1 FROM questions WHERE suspended = 0 AND level = ?{skip} LIMIT 1", [level, *params]).fetchone():
+            row = conn.execute(f"SELECT * FROM questions WHERE {where} AND level = ? ORDER BY {due_first}, id LIMIT 1",
+                               [*args, level, now, now]).fetchone()
+        elif level:
+            row = conn.execute(f"SELECT * FROM questions WHERE {where} ORDER BY due_at > ?, ABS(level - ?), "
+                               f"CASE WHEN due_at > ? THEN COALESCE(last_review_at, 0) ELSE due_at END, id LIMIT 1",
+                               [*args, now, level, now]).fetchone()
         else:
-            row = conn.execute(
-                "SELECT * FROM questions WHERE suspended = 0 AND due_at <= ? ORDER BY due_at LIMIT 1",
-                (now,),
-            ).fetchone()
+            row = conn.execute(f"SELECT * FROM questions WHERE {where} ORDER BY {due_first}, id LIMIT 1",
+                               [*args, now, now]).fetchone()
     return Question.from_row(row) if row else None
 
 
@@ -197,11 +252,12 @@ def add_review(question_id: int, verdict: str, xp: int, user_answer: str | None,
 
 
 def all_questions_for_subject_stats(now: float | None = None) -> list[sqlite3.Row]:
-    """Every active question's subject and schedule; `due` is 1 when it is due at `now`."""
+    """Every active question's subject, schedule, level and source path; `due` is 1 when it is due at `now`."""
     now = now or time.time()
     with connect() as conn:
         return conn.execute(
-            "SELECT subject, interval_days, last_review_at, reps, due_at <= ? AS due FROM questions WHERE suspended = 0",
+            "SELECT q.subject, q.interval_days, q.last_review_at, q.reps, q.level, q.due_at <= ? AS due, m.path AS path "
+            "FROM questions q LEFT JOIN materials m ON m.id = q.material_id WHERE q.suspended = 0",
             (now,),
         ).fetchall()
 

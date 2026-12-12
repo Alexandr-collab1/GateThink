@@ -60,6 +60,17 @@ def flame(color: str = theme.WARN, size: int = 18) -> QPixmap:
     return pixmap
 
 
+def check(color: str = theme.ACCENT_TEXT, size: int = 16) -> QPixmap:
+    pixmap, p = _canvas(size)
+    p.setPen(_pen(color, 3.0))
+    path = QPainterPath(QPointF(5, 12.5))
+    path.lineTo(10, 17.5)
+    path.lineTo(19, 7)
+    p.drawPath(path)
+    p.end()
+    return pixmap
+
+
 def app_icon() -> QIcon:
     icon = QIcon()
     for size in (16, 24, 32, 48, 64, 128, 256):

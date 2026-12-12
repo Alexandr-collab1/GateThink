@@ -22,10 +22,10 @@ from tollgate.extract import Chunk  # noqa: E402
 BASE = "http://tollgate.test"
 FAKE_CARDS = {"cards": [
     {"question": "Which organelle makes ATP?", "answer": "mitochondria",
-     "wrong_answers": ["ribosomes", "nucleus", "vacuole"], "explanation": "They run cellular respiration.",
+     "wrong_answers": ["ribosomes", "nucleus", "vacuole"], "explanation": "Mitochondria make ATP in every cell.",
      "location": "page 1"},
     {"question": "What does a ribosome make?", "answer": "proteins",
-     "wrong_answers": ["lipids", "sugars", "DNA"], "explanation": "Ribosomes translate mRNA into proteins.",
+     "wrong_answers": ["lipids", "sugars", "DNA"], "explanation": "Ribosomes make proteins from amino acids.",
      "location": "page 2"},
 ]}
 MATERIAL = "Mitochondria make ATP in every cell. Ribosomes make proteins from amino acids. " * 10
