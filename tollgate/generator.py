@@ -1,4 +1,5 @@
-"""Turn extracted material into questions: AI (local Ollama or Claude) when available, a built-in generator otherwise."""
+"""Turn extracted material into questions: AI (local Ollama or Claude) when available; otherwise Tollgate's own small
+neural network (tollgate/neural), and the template generator below if its weights are missing."""
 
 from __future__ import annotations
 
@@ -265,7 +266,9 @@ def card(item: dict, title: str, labels: Collection[str] = ()) -> dict | None:
     return {"question": question, "answer": answer, "wrong": wrong[:3],
             "explanation": explanation or None,
             "source": f"{title} · {location}" if location else title,
-            "claimed": difficulty.LABELS.get(str(item.get("level", "")).strip().casefold())}
+            "claimed": difficulty.LABELS.get(str(item.get("level", "")).strip().casefold()),
+            "context": "\n".join(filter(None, (re.sub(r"\s+", " ", line).strip()
+                                               for line in str(item.get("context") or "").splitlines()))) or None}
 
 
 def _facts(chunks: list[Chunk]) -> list[tuple[str, str]]:
@@ -487,6 +490,8 @@ def cards_to_questions(cards: list[dict], material: str, lang: str, settings: Se
     for c in kept:
         base = {"question": c["question"], "answer": c["answer"], "explanation": c["explanation"], "source": c["source"],
                 "level": level_of(c["question"], c["answer"], c["explanation"] or "")}
+        if c.get("context"):
+            base["context"] = c["context"]
         can_choice = len(c["wrong"]) == 3
         short = len(c["answer"].split()) <= 4
         made_choice = sum(1 for i in items if i["kind"] == "choice")
@@ -662,15 +667,18 @@ def same_fact(a: dict, b: dict) -> bool:
     return overlap >= 0.5 and bool(same_answer)
 
 
-def fresh(items: list[dict], avoid: Collection[str]) -> list[dict]:
+def fresh(items: list[dict], avoid: Collection[str], similar_old: bool = True) -> list[dict]:
     """Drop repeated questions and those the user already had; keep the old ones if nothing new is left
-    (better than no questions). Repeats are common when several files of a folder state the same fact."""
+    (better than no questions). Repeats are common when several files of a folder state the same fact.
+    similar_old=False drops only the very same old questions: the own network's new gap in the same sentence
+    looks like the old question word for word, yet asks another fact."""
     unique: list[dict] = []
     for item in items:
         if not any(_key(item["question"]) == _key(u["question"]) or same_fact(item, u) for u in unique):
             unique.append(item)
     old = [{"question": q} for q in avoid]
-    new = [i for i in unique if not any(_key(i["question"]) == _key(o["question"]) or same_fact(i, o) for o in old)]
+    new = [i for i in unique if not any(_key(i["question"]) == _key(o["question"])
+                                        or (similar_old and same_fact(i, o)) for o in old)]
     return new or unique
 
 
@@ -737,6 +745,10 @@ def generate(chunks: list[Chunk], subject: str, title: str, settings: Settings,
         except llm.LLMError as e:
             log.warning("AI generation failed for %s (%s); using the built-in generator", title, e)
             note = f"{e} — used the built-in generator"
+    from .neural import qgen       # Tollgate's own small network: no Ollama needed
+    items = qgen.questions(chunks, title, settings, avoid)
+    if items:
+        return fresh(items, avoid, similar_old=False), "neural", note
     return fresh(offline_questions(chunks, title, settings, avoid), avoid), "offline", note
 
 

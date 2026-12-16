@@ -27,7 +27,7 @@ MAX_MATERIAL_CHARS = 9000
 MAX_QUESTIONS = 12
 REQUESTS_PER_MINUTE = 30
 
-SETTINGS = Settings(model=MODEL, use_local_ai=False)   # Claude only; the key comes from ANTHROPIC_API_KEY
+SETTINGS = Settings(model=MODEL, ai_engine="neural")   # Claude only; the key comes from ANTHROPIC_API_KEY
 app = FastAPI(title="Tollgate server", version=__version__)
 if not os.environ.get("ANTHROPIC_API_KEY"):
     log.warning("ANTHROPIC_API_KEY is not set: question generation and answer checks will fail")

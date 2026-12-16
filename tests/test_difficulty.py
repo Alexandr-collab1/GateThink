@@ -94,7 +94,7 @@ class GeneratedLevelsTests(unittest.TestCase):
         with mock.patch.object(llm, "available", return_value=False):
             items, by, _ = generator.generate([extract.Chunk("part 1", MATERIAL)], "Bio", "cells.md",
                                               Settings(questions_per_chunk=4))
-        self.assertEqual(by, "offline")
+        self.assertIn(by, ("neural", "offline"))        # the own network, or templates without its weights
         self.assertEqual({i["level"] for i in items}, {EASY})
         for lang in ("en", "uk"):
             self.assertEqual({q["level"] for q in generator.demo_questions(lang)}, {EASY, MEDIUM, HARD})

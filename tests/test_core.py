@@ -16,6 +16,7 @@ os.environ["XDG_DATA_HOME"] = TMP   # keep tests away from the real app data
 
 from tollgate import db, extract, gamify, generator, grader, llm, scheduler  # noqa: E402
 from tollgate.config import Settings  # noqa: E402
+from tollgate.neural import net as neural  # noqa: E402
 
 SAMPLE = (
     "Mitochondria are membrane-bound organelles that generate most of the chemical energy needed by the cell. "
@@ -149,7 +150,8 @@ class GeneratorTests(unittest.TestCase):
     def test_offline_generator_makes_both_kinds(self):
         settings = Settings(questions_per_chunk=4, choice_ratio=0.5)
         chunks = [extract.Chunk("part 1", SAMPLE)]
-        with mock.patch.object(llm, "available", return_value=False):
+        # the template generator: used when the own network's weights are missing (tests/test_neural.py has the network)
+        with mock.patch.object(llm, "available", return_value=False), mock.patch.object(neural, "load", return_value=None):
             items, by, note = generator.generate(chunks, "Biology", "cells.md", settings)
         self.assertEqual((by, note), ("offline", None))
         kinds = {i["kind"] for i in items}
@@ -484,12 +486,12 @@ class DatabaseTests(unittest.TestCase):
 
     def test_first_start_picks_the_model_the_ram_can_run(self):
         from tollgate import config, hardware
-        for gib, model, use_ai in [(16, "qwen3.5:4b", True), (7.5, "qwen3.5:2b-q4_K_M", True), (4, "qwen3.5:2b-q4_K_M", False)]:
+        for gib, model in [(16, "qwen3.5:4b"), (7.5, "qwen3.5:2b-q4_K_M"), (4, "qwen3.5:2b-q4_K_M")]:
             if config.settings_path().exists():
                 config.settings_path().unlink()
             with mock.patch.object(hardware, "total_memory", return_value=int(gib * hardware.GIB)):
                 settings = Settings.load()
-            self.assertEqual((settings.local_model, settings.use_local_ai), (model, use_ai), gib)
+            self.assertEqual((settings.local_model, settings.ai_engine), (model, "neural"), gib)   # own network first
         config.settings_path().unlink()
 
     def test_cards_the_self_check_dashes_in_a_list_are_asked_again_alone(self):

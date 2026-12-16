@@ -9,6 +9,7 @@ GitHub Actions do it (.github/workflows/build.yml).
 
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import sys
@@ -33,6 +34,8 @@ def main() -> None:
         "--paths", str(ROOT),
         "--collect-data", "pptx",
         "--collect-data", "docx",
+        # the own question network's weights (tollgate/neural): without them the app falls back to templates
+        "--add-data", f"{ROOT / 'tollgate' / 'neural' / 'weights.json'}{os.pathsep}tollgate/neural",
         "--exclude-module", "server",
         "--exclude-module", "tests",
         "--exclude-module", "fastapi",

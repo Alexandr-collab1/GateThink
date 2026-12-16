@@ -45,6 +45,15 @@ class TollContext:
     timer_seconds: int
     unlock_minutes: int
     adaptive: tuple[int, int] | None = None   # (level, streak) of the adaptive mode; None for a fixed difficulty
+    lock: bool = False           # Settings.lock_until_answered: no answer keeps the site locked
+    locked: bool = False         # the sites are locked now: only a correct answer opens them
+    lock_after_wrong: int = 0    # Settings.lock_after_wrong: this many wrong answers in a row lock the sites (0 = off)
+    wrong_in_row: int = 0        # Settings.wrong_in_row: wrong answers in a row before this toll
+
+    @property
+    def wrong_left(self) -> int:
+        """Wrong answers in a row still allowed before the sites lock (1 = this one locks); 0 = the rule is off."""
+        return max(1, self.lock_after_wrong - self.wrong_in_row) if self.lock_after_wrong > 0 else 0
 
 
 class OptionButton(QPushButton):
@@ -140,6 +149,12 @@ class TollWindow(QWidget):
         meta.addStretch(1)
         self.column.addLayout(meta)
 
+        if self.q.context:      # the section, the worked example, the sentence before: what the question is about
+            context = label(self.q.context, "Muted", 15 if self.compact else 18, wrap=True)
+            context.setTextFormat(Qt.TextFormat.PlainText)       # "a < 1" is math, not a tag
+            context.setAccessibleName(tr("Context: {context}", context=self.q.context))
+            self.column.addWidget(context)
+
         size = 30 if self.compact else 40
         question = label(self.q.question, display=True, size=size, wrap=True)
         question.setFont(theme.display_font(size, QFont.Weight.Medium))
@@ -210,8 +225,13 @@ class TollWindow(QWidget):
         screen = Screen()
         screen.setFixedHeight(56)
         name = nice_name(self.ctx.trigger)
-        screen.body.addWidget(label(tr("{name} is locked until you answer", name=name) if name else tr("Quick question"),
-                                    size=14, caps=True))
+        if name and self.ctx.locked:
+            heading = tr("{name} stays locked until a correct answer", name=name)
+        elif name:
+            heading = tr("{name} is locked until you answer", name=name)
+        else:
+            heading = tr("Quick question")
+        screen.body.addWidget(label(heading, size=14, caps=True))
         screen.body.addStretch(1)
         lvl = self.ctx.level
         screen.body.addWidget(label(tr("Level {n}", n=lvl.number), "ScreenDim", 14, caps=True))
@@ -256,6 +276,8 @@ class TollWindow(QWidget):
             text, key, hint = (tr("Skip anyway — costs {cost} XP", cost=self.skip_cost),
                                tr("Skip anyway"), f"−{self.skip_cost} XP")
         self.skip_btn = KeyButton(key, hint, "Dark", width=170, height=height)
+        if self._locks_on_give_up():
+            text += "\n" + tr("{name} stays locked: the next question comes at once.", name=nice_name(self.ctx.trigger))
         self.skip_btn.setToolTip(text if can_pay else
                                  text + "\n" + tr("Earn XP with correct answers to buy skips. Or press “I don’t know”."))
         self.skip_btn.setEnabled(can_pay)
@@ -280,6 +302,18 @@ class TollWindow(QWidget):
         self._ticker.start(100)
         if not self.as_choice:
             QTimer.singleShot(50, self.input.setFocus)
+
+    def _locks_on_give_up(self) -> bool:
+        return self.ctx.lock and self.ctx.trigger is not None
+
+    def _keeps_locked(self, verdict: str, user_answer: str) -> bool:
+        """The sites are (or stay) locked after this answer: no free time. The same rules as app.lock_after:
+        the last allowed wrong answer in a row (any toll), no answer on a site's toll, any miss while locked."""
+        if verdict in ("correct", "partial"):
+            return False
+        if self.ctx.locked or self.ctx.wrong_left == 1:
+            return True
+        return self._locks_on_give_up() and (verdict == "skipped" or not (user_answer or "").strip())
 
     def _seconds(self) -> float:
         return self._clock.elapsed() / 1000.0
@@ -378,7 +412,24 @@ class TollWindow(QWidget):
         free = self.ctx.unlock_minutes + perk
         name = nice_name(self.ctx.trigger)
         notes = []
-        if name and perk:
+        if self._keeps_locked(verdict, user_answer):
+            free = 0
+            just_locked = not self.ctx.locked and self.ctx.wrong_left == 1
+            if just_locked and name:
+                notes.append(tr("Missed answers in a row: {n}. {name} is locked until you answer a question correctly.",
+                                n=self.ctx.lock_after_wrong, name=name))
+            elif just_locked:
+                notes.append(tr("Missed answers in a row: {n}. YouTube, TikTok and the other sites are locked until "
+                                "you answer a question correctly.", n=self.ctx.lock_after_wrong))
+            elif name:
+                notes.append(tr("{name} stays locked: answer the next question correctly to open it.", name=name))
+            else:
+                notes.append(tr("The sites stay locked: answer a question correctly to open them."))
+        elif self.ctx.wrong_left > 1:
+            if name:
+                notes.append(tr("{name} is open for {minutes} min.", name=name, minutes=free))
+            notes.append(tr("Missed answers in a row left before the sites lock: {n}.", n=self.ctx.wrong_left - 1))
+        elif name and perk:
             notes.append(tr("{name} is open for {minutes} min (+{perk} for Level {level}).",
                             name=name, minutes=free, perk=perk, level=after.number))
         elif name:
@@ -407,7 +458,7 @@ class TollWindow(QWidget):
     def _skipped(self) -> dict:
         return {"verdict": "skipped", "user_answer": None, "seconds": round(self._seconds(), 1),
                 "xp": max(-self.skip_cost, -self.ctx.level.xp), "trigger": self.ctx.trigger,
-                "free_minutes": self.ctx.unlock_minutes}
+                "free_minutes": 0 if self._keeps_locked("skipped", "") else self.ctx.unlock_minutes}
 
     def _skip(self) -> None:
         if self._result is not None:

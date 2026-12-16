@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS questions (
     lapses INTEGER NOT NULL DEFAULT 0,
     last_review_at REAL,
     suspended INTEGER NOT NULL DEFAULT 0,
-    level INTEGER NOT NULL DEFAULT 2   -- difficulty of the question itself: 1 easy | 2 medium | 3 hard
+    level INTEGER NOT NULL DEFAULT 2,  -- difficulty of the question itself: 1 easy | 2 medium | 3 hard
+    context TEXT                       -- shown above the question: topic, task, the sentence before
 );
 CREATE INDEX IF NOT EXISTS idx_questions_due ON questions(suspended, due_at);
 CREATE TABLE IF NOT EXISTS reviews (
@@ -89,6 +90,8 @@ def init() -> None:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(questions)")}
         if "level" not in columns:      # a database from before difficulty levels
             conn.execute("ALTER TABLE questions ADD COLUMN level INTEGER NOT NULL DEFAULT 2")
+        if "context" not in columns:    # a database from before question context
+            conn.execute("ALTER TABLE questions ADD COLUMN context TEXT")
         if conn.execute("PRAGMA user_version").fetchone()[0] < LEVELS_VERSION:
             _measure_levels(conn)
             conn.execute(f"PRAGMA user_version = {LEVELS_VERSION}")
@@ -104,7 +107,7 @@ def _measure_levels(conn: sqlite3.Connection) -> None:
                            LEFT JOIN materials m ON m.id = q.material_id""").fetchall()
     levels = []
     for r in rows:
-        if r["generator"] == "offline":         # built-in questions copy the material's sentences
+        if r["generator"] in ("offline", "neural"):     # built-in questions copy the material's sentences
             level = difficulty.EASY
         elif r["generator"] == "demo":
             level = demo_level(r["question"])
@@ -136,6 +139,7 @@ class Question:
     lapses: int
     last_review_at: float | None
     level: int = difficulty.MEDIUM      # difficulty of the question itself: difficulty.EASY / MEDIUM / HARD
+    context: str | None = None          # topic / task / the sentence before, shown above the question
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Question":
@@ -157,12 +161,13 @@ class Question:
             lapses=row["lapses"],
             last_review_at=row["last_review_at"],
             level=row["level"],
+            context=row["context"],
         )
 
 
 def add_questions(material_id: int | None, subject: str, items: list[dict], now: float | None = None) -> int:
     """Insert generated questions. Each item: kind, question, answer, options?, correct_index?, explanation?,
-    source?, level? (difficulty.EASY / MEDIUM / HARD, medium when unknown)."""
+    source?, level? (difficulty.EASY / MEDIUM / HARD, medium when unknown), context? (shown above the question)."""
     now = now or time.time()
     rows = []
     for i, item in enumerate(items):
@@ -180,13 +185,14 @@ def add_questions(material_id: int | None, subject: str, items: list[dict], now:
                 now,
                 now + i,  # keep the material's order when they become due
                 item.get("level") or difficulty.MEDIUM,
+                item.get("context") or None,
             )
         )
     with connect() as conn:
         conn.executemany(
             """INSERT INTO questions (material_id, subject, kind, question, answer, options,
-                   correct_index, explanation, source, created_at, due_at, level)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   correct_index, explanation, source, created_at, due_at, level, context)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             rows,
         )
     return len(rows)

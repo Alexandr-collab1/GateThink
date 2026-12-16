@@ -35,7 +35,7 @@ class LocalAITests(unittest.TestCase):
     def setUp(self):
         local_ai._cache.clear()
         local_ai._requests_since_unload = 0
-        self.settings = Settings(local_model="qwen3.5:4b", api_key="", questions_per_chunk=1)
+        self.settings = Settings(ai_engine="ollama", local_model="qwen3.5:4b", api_key="", questions_per_chunk=1)
         self.own_key = mock.patch.object(llm, "has_own_key", return_value=False)
         self.own_key.start()
         # plenty of RAM, so the memory guard sends no unload requests of its own
@@ -88,7 +88,7 @@ class LocalAITests(unittest.TestCase):
         with mock.patch("httpx2.get", return_value=FakeResponse(200, tags)):
             self.assertTrue(local_ai.status(self.settings, fresh=True)["model_ready"])
             self.assertEqual(llm.mode(self.settings), "local")
-            self.assertEqual(llm.mode(Settings(use_local_ai=False, api_key="")), "offline")
+            self.assertEqual(llm.mode(Settings(ai_engine="neural", api_key="")), "offline")
 
     def test_generation_through_ollama(self):
         tags = {"models": [{"name": "qwen3.5:4b"}]}
@@ -168,7 +168,7 @@ class LocalAITests(unittest.TestCase):
         with mock.patch("httpx2.get", return_value=FakeResponse(200, tags)), \
              mock.patch("httpx2.post", side_effect=replies) as post:
             generator.generate([Chunk("page 1", "Mitochondria make ATP.")], "Bio", "a.pdf",
-                               Settings(local_model="qwen3.5:4b", questions_per_chunk=6))
+                               Settings(ai_engine="ollama", local_model="qwen3.5:4b", questions_per_chunk=6))
         temps = [c.kwargs["json"]["options"]["temperature"] for c in post.call_args_list]
         self.assertEqual(temps, [0.2, 0.5, 0.0, 0.0])    # generate, retry, self-check, test check
 

@@ -157,7 +157,16 @@ UK = {
     "Turn on selected": "Увімкнути вибрані",
     "Stop asking questions from the selected files, or ask them again. Nothing is deleted: the questions keep their progress.":
         "Не ставити питання з вибраних файлів або знову ставити їх. Нічого не видаляється: прогрес питань зберігається.",
-    "Untick a file to stop getting questions from it.": "Зніміть позначку з файлу, щоб він більше не давав питань.",
+    "Untick a file to stop getting questions from it. To regenerate, click a file's name to select it (Ctrl+click "
+    "for several).":
+        "Зніміть позначку з файлу, щоб він більше не давав питань. Щоб переробити, клацніть назву файлу, щоб "
+        "вибрати його (Ctrl+клац — кілька).",
+    "Select a file first: click its name in the table, then press “Regenerate selected”.":
+        "Спершу виберіть файл: клацніть його назву в таблиці, потім натисніть «Переробити вибрані».",
+    "Making new questions ({files}). The file shows “processing” until they are ready.":
+        "Роблю нові питання ({files}). Поки вони не готові, у файлу статус «обробка».",
+    "Nothing to regenerate: demo questions are fixed, and files that are being processed now are left alone.":
+        "Нічого переробляти: демо-питання незмінні, а файли, які зараз обробляються, не чіпаються.",
     "Ask questions from this source": "Ставити питання з цього джерела",
     "off": "вимкнено",
     "Turned off: {n} (Materials)": "Вимкнено: {n} (див. «Матеріали»)",
@@ -189,8 +198,6 @@ UK = {
     "chapter and notes on one topic). Select a combined folder to separate it again.":
         "Питання з усіх файлів папки вибраного файлу разом (наприклад, лекція, розділ підручника й конспект "
         "з однієї теми). Виберіть об'єднану папку, щоб роз'єднати її.",
-    "Still making questions from {title}. Try again when it is done.":
-        "Ще готую питання з {title}. Спробуйте, коли буде готово.",
     "{folder}: each file gets its own questions again.": "{folder}: кожен файл знову має власні питання.",
     "{folder}: making questions from all its files together.": "{folder}: готую питання з усіх файлів разом.",
     "Remove demo questions": "Прибрати демо-питання",
@@ -238,13 +245,70 @@ UK = {
     "New questions": "Нові питання",
     "{title}: {questions} ({by})": "{title}: {questions} ({by})",
     "built-in generator": "вбудований генератор",
+    "own neural network": "власна нейромережа",
+    "neural": "власна нейромережа",
+    "Tollgate’s own neural network — built in, works without Ollama":
+        "власна нейромережа Tollgate — вбудована, працює без Ollama",
+    # ---- lock after no answer
+    "Keep the site locked after Skip or “I don’t know”": "Не відкривати сайт після «Пропустити» чи «Не знаю»",
+    "On: skipping, “I don’t know” or an empty answer gives no free time. The next question comes at once, until you "
+    "answer one correctly. The daily limit does not open the site then; only Pause does.":
+        "Увімкнено: пропуск, «Не знаю» або порожня відповідь не дають вільного часу. Наступне питання з'являється "
+        "одразу, доки ви не відповісте правильно. Денний ліміт тоді сайт не відкриває, лише пауза.",
+    "No answer": "Без відповіді",
+    "Lock after wrong answers in a row": "Блокувати після неправильних відповідей поспіль",
+    "This many missed answers in a row (wrong, “I don’t know” or Skip, “Ask me now” questions too) lock the sites "
+    "(YouTube, TikTok…) until you answer a question correctly. 0 = never.":
+        "Стільки помилок поспіль (неправильна відповідь, «Не знаю» чи пропуск, і в «Запитай зараз» теж) блокують сайти (YouTube, TikTok…), доки ви "
+        "правильно не відповісте на питання. 0 = ніколи.",
+    "Missed answers in a row: {n}. {name} is locked until you answer a question correctly.":
+        "Помилок або пропусків поспіль: {n}. {name} заблоковано, доки ви правильно не відповісте на питання.",
+    "Missed answers in a row left before the sites lock: {n}.":
+        "Ще помилок або пропусків поспіль до блокування сайтів: {n}.",
+    "Missed answers in a row: {n}. YouTube, TikTok and the other sites are locked until you answer a question "
+    "correctly.":
+        "Помилок або пропусків поспіль: {n}. YouTube, TikTok та інші сайти заблоковано, доки ви правильно не "
+        "відповісте на питання.",
+    "The sites stay locked: answer a question correctly to open them.":
+        "Сайти лишаються заблокованими: відповідайте правильно на питання, щоб відкрити їх.",
+    "Sites are locked until you answer a question correctly.":
+        "Сайти заблоковано, доки ви правильно не відповісте на питання.",
+    "{name} stays locked until a correct answer": "{name} заблоковано до правильної відповіді",
+    "{name} stays locked: the next question comes at once.": "{name} лишається заблокованим: наступне питання — одразу.",
+    "{name} stays locked: answer the next question correctly to open it.":
+        "{name} лишається заблокованим: відповідайте правильно на наступне питання, щоб відкрити.",
     # ---- settings
     "Interface language": "Мова інтерфейсу",
+    "Context: {context}": "Контекст: {context}",
+    "Who makes the questions": "Хто складає питання",
+    "Tollgate’s own neural network is built in: a few kilobytes, no download, works on any computer. Its questions "
+    "are simpler: a gap in a sentence of your notes or “Who / What …?”. Ollama runs a bigger AI model on your own "
+    "computer (free, a few GB to download): its questions are richer, but it is slower and needs 8 GB of RAM.":
+        "Власна нейромережа Tollgate вбудована: кілька кілобайтів, без завантаження, працює на будь-якому "
+        "комп'ютері. Її питання простіші: пропуск у реченні вашого конспекту або «Хто / Що …?». Ollama запускає "
+        "більшу модель ШІ на вашому комп'ютері (безкоштовно, кілька ГБ завантаження): питання багатші, але вона "
+        "повільніша і потребує 8 ГБ RAM.",
+    "Tollgate’s own neural network (built in)": "Власна нейромережа Tollgate (вбудована)",
+    "Local AI (Ollama)": "Локальний ШІ (Ollama)",
+    "Files already made into questions keep them. To remake a file with the other engine, select it in Materials "
+    "and press “Regenerate selected”.":
+        "Файли, з яких уже зроблено питання, їх зберігають. Щоб переробити файл іншим способом, виберіть його в "
+        "«Матеріалах» і натисніть «Переробити вибрані».",
+    "Questions by": "Питання складає",
+    "Check whether Ollama is running and the model is downloaded":
+        "Перевірити, чи запущено Ollama і чи завантажено модель",
+    "✓ Tollgate’s own neural network makes the questions: built in, works without Ollama. “Check” tells whether "
+    "Ollama is ready, if you want to switch.":
+        "✓ Питання складає власна нейромережа Tollgate: вбудована, працює без Ollama. «Перевірити» покаже, чи "
+        "готова Ollama, якщо захочете перемкнутися.",
     "Free AI questions (Ollama)": "Безкоштовні питання від ШІ (Ollama)",
     "Ollama runs a small AI model on your own computer: no account, no payment, and your files never leave the "
-    "computer. Without it Tollgate still works, with simpler questions made from the definitions in your files.":
+    "computer. Without it (or with this box off) Tollgate uses its own small neural network: built in, a few "
+    "kilobytes, no download. Its questions are simpler: a gap in a sentence of your notes or “Who / What …?”.":
         "Ollama запускає невелику модель ШІ прямо на вашому комп'ютері: без реєстрації, без оплати, і файли "
-        "нікуди не надсилаються. Без неї Tollgate теж працює, але питання простіші — з визначень у ваших файлах.",
+        "нікуди не надсилаються. Без неї (або коли цю галочку знято) Tollgate використовує власну невелику "
+        "нейромережу: вбудовану, на кілька кілобайтів, без завантаження. Її питання простіші: пропуск у реченні "
+        "вашого конспекту або «Хто / Що …?».",
     "Use local AI when it is available": "Використовувати локальний ШІ, коли він доступний",
     "Local AI": "Локальний ШІ",
     "Check": "Перевірити",

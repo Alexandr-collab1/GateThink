@@ -107,7 +107,7 @@ class AppThroughServerTests(unittest.TestCase):
             self.assertEqual([i["answer"].casefold() for i in items], ["mitochondria", "proteins"])
 
             items, by, note = generator.generate(chunks, "Bio", "a.pdf", self.settings)
-        self.assertEqual(by, "offline")
+        self.assertEqual(by, "neural")          # Tollgate's own network instead
         self.assertIn("limit", note)
 
     def test_grading_via_server(self):

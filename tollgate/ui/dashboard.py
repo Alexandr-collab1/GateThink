@@ -294,7 +294,11 @@ class MaterialsPage(QWidget):
                                      "Select a combined folder to separate it again."))
         root.addLayout(folder_row)
         root.addLayout(actions)
-        root.addWidget(label(tr("Untick a file to stop getting questions from it."), "Dim", 13))
+        root.addWidget(label(tr("Untick a file to stop getting questions from it. To regenerate, click a file's "
+                                "name to select it (Ctrl+click for several)."), "Dim", 13, wrap=True))
+        self.note = label("", "Muted", 13, wrap=True)       # what the last action did
+        self.note.hide()
+        root.addWidget(self.note)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels([tr(c) for c in self.COLUMNS])
@@ -374,10 +378,20 @@ class MaterialsPage(QWidget):
         self.table.blockSignals(False)
         self._update_combine_label()
 
+    def _say(self, text: str) -> None:
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
     def _regenerate(self) -> None:
         ids = self._selected_ids()
-        if ids:
-            self.c.regenerate(ids)
+        if not ids:
+            self._say(tr("Select a file first: click its name in the table, then press “Regenerate selected”."))
+            return
+        redo = self.c.regenerate(ids)
+        self._say(tr("Making new questions ({files}). The file shows “processing” until they are ready.",
+                     files=count(redo, "file")) if redo else
+                  tr("Nothing to regenerate: demo questions are fixed, and files that are being processed now "
+                     "are left alone."))
 
     def _combine(self) -> None:
         item = self.table.item(self.table.currentRow(), 0) if self.table.selectedItems() else None

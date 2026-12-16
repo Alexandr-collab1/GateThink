@@ -16,6 +16,7 @@ from . import activity, db, difficulty, gamify, grader, i18n, llm, scheduler
 from .config import Settings
 from .i18n import count, tr
 from .generator import demo_questions
+from .neural import net as neural
 from .scanner import MaterialScanner
 from .ui.dashboard import Dashboard
 from .ui.toll_window import TollContext, TollWindow
@@ -24,6 +25,42 @@ from .ui.tray import Tray
 log = logging.getLogger(__name__)
 
 DEMO_PATH = "demo://tollgate"
+
+
+def lock_enabled(settings: Settings) -> bool:
+    """Either rule can lock the sites: no answer (Skip, "I don't know") or N wrong answers in a row."""
+    return settings.lock_until_answered or settings.lock_after_wrong > 0
+
+
+def sites_locked(settings: Settings) -> bool:
+    """Distracting sites stay locked until a correct answer: after no answer, or after N wrong answers in a row."""
+    return lock_enabled(settings) and settings.locked
+
+
+def gave_up(result: dict) -> bool:
+    """Skip, "I don't know" or an empty answer: the user did not try."""
+    return result["verdict"] == "skipped" or (result["verdict"] == "wrong" and not (result.get("user_answer") or "").strip())
+
+
+def wrong_in_row(settings: Settings, result: dict) -> int:
+    """Missed answers in a row after this one, from any toll ("Ask me now" too): a wrong answer, "I don't know",
+    an empty answer and Skip all count. A correct (or almost correct) answer starts again from 0."""
+    if result["verdict"] in ("correct", "partial"):
+        return 0
+    return settings.wrong_in_row + 1
+
+
+def lock_after(settings: Settings, result: dict) -> bool:
+    """Are the sites locked after this toll? The N-th wrong answer in a row (Settings.lock_after_wrong) locks them,
+    from any toll; on a site's toll Skip, "I don't know" or an empty answer locks them at once. A correct (or almost
+    correct) answer opens them; any other answer keeps a lock that is on."""
+    if not lock_enabled(settings) or result["verdict"] in ("correct", "partial"):
+        return False
+    if settings.lock_until_answered and result.get("trigger") and gave_up(result):
+        return True
+    if settings.lock_after_wrong > 0 and wrong_in_row(settings, result) >= settings.lock_after_wrong:
+        return True
+    return settings.locked
 
 
 class Controller(QObject):
@@ -111,6 +148,8 @@ class Controller(QObject):
             return False
         if self.settings.paused_until > now:
             return False
+        if sites_locked(self.settings):
+            return True         # no answer last time: no free time, and the daily limit does not open the site
         if now < self.free_until:
             return False
         return self._today()["tolls"] < self.settings.daily_limit
@@ -150,6 +189,10 @@ class Controller(QObject):
             timer_seconds=self.settings.timer_seconds,
             unlock_minutes=self.settings.cooldown_minutes,
             adaptive=(self.settings.adaptive_level, self.settings.adaptive_streak) if mode == "adaptive" else None,
+            lock=self.settings.lock_until_answered,
+            locked=sites_locked(self.settings),
+            lock_after_wrong=self.settings.lock_after_wrong,
+            wrong_in_row=self.settings.wrong_in_row,
         )
         settings = replace(self.settings)  # snapshot for the worker thread
         self.toll = TollWindow(question, ctx, lambda q, a: grader.grade_text(q, a, settings, ai=not self.scanner.busy()), self.executor)
@@ -163,7 +206,18 @@ class Controller(QObject):
         xp = max(result["xp"], -db.total_xp())          # a loss never takes the total below 0
         db.add_review(question.id, result["verdict"], xp, result["user_answer"],
                       result["seconds"], result["trigger"], now)
-        self.free_until = now + result.get("free_minutes", self.settings.cooldown_minutes) * 60
+        missed = result["verdict"] not in ("correct", "partial")
+        if result["trigger"] or not missed:
+            # a site's toll opens the site for a while; "Ask me now" buys free time only with a correct answer
+            self.free_until = now + result.get("free_minutes", self.settings.cooldown_minutes) * 60
+        locked, wrong = lock_after(self.settings, result), wrong_in_row(self.settings, result)
+        if locked:
+            self.free_until = now           # the next toll comes as soon as the site is in front again
+        if (locked, wrong) != (self.settings.locked, self.settings.wrong_in_row):
+            if locked != self.settings.locked:
+                log.info("Sites %s", "locked until a correct answer" if locked else "unlocked")
+            self.settings.locked, self.settings.wrong_in_row = locked, wrong
+            self.settings.save()
         if self.settings.difficulty == "adaptive" and result["verdict"] != "skipped":
             level, streak = difficulty.adapt(self.settings.adaptive_level, self.settings.adaptive_streak,
                                              result["verdict"])
@@ -256,7 +310,7 @@ class Controller(QObject):
         """When AI becomes available (Ollama started, code or key added), redo files that got built-in questions."""
         previous, self._last_mode = getattr(self, "_last_mode", mode), mode
         if previous == "offline" and mode != "offline":
-            redo = [row for row in db.list_materials() if row["generator"] == "offline"]
+            redo = [row for row in db.list_materials() if row["generator"] in ("offline", "neural")]
             for row in redo:
                 db.delete_material(row["id"])
             if redo:
@@ -269,12 +323,9 @@ class Controller(QObject):
     def rescan(self) -> None:
         self.scanner.scan()
 
-    def regenerate(self, material_ids: list[int]) -> None:
-        busy = [row["title"] for row in map(db.material_by_id, material_ids)
-                if row is not None and self.scanner.is_busy(row["path"])]
-        self.scanner.regenerate(material_ids)
-        if busy:
-            self._tell(tr("Still making questions from {title}. Try again when it is done.", title=", ".join(busy)))
+    def regenerate(self, material_ids: list[int]) -> int:
+        """New questions for these files; returns how many are being redone (the Materials page says it)."""
+        return self.scanner.regenerate(material_ids)
 
     def toggle_combined(self, material_id: int) -> None:
         """Combine the files of this file's folder into one set of questions, or separate a combined folder again.
@@ -317,7 +368,8 @@ class Controller(QObject):
 
     def _material_done(self, title: str, n: int, generator: str) -> None:
         if self.tray and n:
-            by = {"claude": "Claude", "local AI": tr("local AI")}.get(generator, tr("built-in generator"))
+            by = {"claude": "Claude", "local AI": tr("local AI"),
+                  "neural": tr("own neural network")}.get(generator, tr("built-in generator"))
             self.tray.notify(tr("New questions"), tr("{title}: {questions} ({by})", title=title,
                                                       questions=count(n, "question"), by=by))
 
@@ -376,7 +428,8 @@ class Controller(QObject):
             "direct": tr("Claude ({model}), your own API key", model=self.settings.model),
             "server": tr("Claude via the Tollgate server, access code {code}", code=self.settings.access_code[-4:]),
             "local": tr("free local AI ({model}) — your files stay on this computer", model=self.settings.local_model),
-            "offline": tr("built-in generator — for better questions turn on free local AI in Settings"),
+            "offline": tr("Tollgate’s own neural network — built in, works without Ollama") if neural.load()
+            else tr("built-in generator — for better questions turn on free local AI in Settings"),
         }[mode]
         n_files = self.scanner.file_count        # from the last scan: no folder walk on every refresh
         top = db.top_trigger_today()
@@ -392,6 +445,8 @@ class Controller(QObject):
             tr("Window detection: on") if activity.detection_supported()
             else tr("Window detection: not available on this system yet — use “Ask me now”"),
         ]
+        if sites_locked(self.settings):
+            lines.insert(0, tr("Sites are locked until you answer a question correctly."))
         if top:
             lines.append(tr("Most tolls today: {site} ({n})", site=top[0], n=top[1]))
         return {

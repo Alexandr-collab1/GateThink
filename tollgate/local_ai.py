@@ -102,7 +102,7 @@ def status(settings: Settings, fresh: bool = False) -> dict:
 
 
 def ready(settings: Settings) -> bool:
-    return settings.use_local_ai and bool(settings.local_model.strip()) and status(settings)["model_ready"]
+    return settings.ai_engine == "ollama" and bool(settings.local_model.strip()) and status(settings)["model_ready"]
 
 
 def pull(settings: Settings, progress) -> None:

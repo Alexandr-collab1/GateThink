@@ -91,18 +91,27 @@ class SettingsPage(QWidget):
         lang.body.addLayout(form)
         root.addWidget(lang)
 
-        # ---- free local AI
+        # ---- who makes the questions: our own network (default) or the local AI
         ai = Card(spacing=12, padding=24)
-        ai.body.addWidget(label(tr("Free AI questions (Ollama)"), display=True, size=17))
-        ai.body.addWidget(label(tr("Ollama runs a small AI model on your own computer: no account, no payment, and your files never "
-                                   "leave the computer. Without it Tollgate still works, with simpler questions made "
-                                   "from the definitions in your files."), "Muted", 13, wrap=True))
+        ai.body.addWidget(label(tr("Who makes the questions"), display=True, size=17))
+        ai.body.addWidget(label(tr("Tollgate’s own neural network is built in: a few kilobytes, no download, works on "
+                                   "any computer. Its questions are simpler: a gap in a sentence of your notes or "
+                                   "“Who / What …?”. Ollama runs a bigger AI model on your own computer (free, a few "
+                                   "GB to download): its questions are richer, but it is slower and needs 8 GB of RAM."),
+                                "Muted", 13, wrap=True))
         form = _form()
-        self.use_local = QCheckBox(tr("Use local AI when it is available"))
-        form.addRow(label(tr("Local AI"), "Muted"), self.use_local)
+        self.engine = QComboBox()
+        self.engine.addItem(tr("Tollgate’s own neural network (built in)"), "neural")
+        self.engine.addItem(tr("Local AI (Ollama)"), "ollama")
+        self.engine.setMinimumWidth(320)
+        self.engine.setToolTip(tr("Files already made into questions keep them. To remake a file with the other "
+                                  "engine, select it in Materials and press “Regenerate selected”."))
+        self.engine.currentIndexChanged.connect(lambda _: self._show_engine())
+        form.addRow(label(tr("Questions by"), "Muted"), self.engine)
         self.local_model = QLineEdit()
         check_ai = _button(tr("Check"))
         check_ai.clicked.connect(self._check_local_ai)
+        check_ai.setToolTip(tr("Check whether Ollama is running and the model is downloaded"))
         self.download = _button(tr("Download model"))
         self.download.clicked.connect(self._download_model)
         row = QHBoxLayout()
@@ -142,6 +151,17 @@ class SettingsPage(QWidget):
         form.addRow(label(tr("Speed-bonus timer"), "Muted"), self.timer)
         self.skips = _spin(0, 50)
         form.addRow(label(tr("Skips per day"), "Muted"), self.skips)
+        self.lock = QCheckBox(tr("Keep the site locked after Skip or “I don’t know”"))
+        self.lock.setToolTip(tr("On: skipping, “I don’t know” or an empty answer gives no free time. The next question "
+                                "comes at once, until you answer one correctly. The daily limit does not open the site "
+                                "then; only Pause does."))
+        form.addRow(label(tr("No answer"), "Muted"), self.lock)
+        self.lock_wrong = _spin(0, 20)
+        self.lock_wrong.setSpecialValueText(tr("never"))
+        self.lock_wrong.setToolTip(tr("This many missed answers in a row (wrong, “I don’t know” or Skip, “Ask me now” "
+                                      "questions too) lock the sites (YouTube, TikTok…) until you answer a question "
+                                      "correctly. 0 = never."))
+        form.addRow(label(tr("Lock after wrong answers in a row"), "Muted"), self.lock_wrong)
         self.difficulty = QComboBox()
         for mode in difficulty.MODES:
             self.difficulty.addItem(tr(difficulty.MODE_NAMES[mode]), mode)
@@ -218,9 +238,16 @@ class SettingsPage(QWidget):
             target, f.result() if not f.exception() else f"✗ {f.exception()}"))
 
     def _check_local_ai(self) -> None:
-        settings = replace(self.c.settings, local_model=self.local_model.text().strip(),
-                           use_local_ai=self.use_local.isChecked())
+        settings = replace(self.c.settings, local_model=self.local_model.text().strip(), ai_engine="ollama")
         self._in_background(self.ai_status, lambda: local_ai_message(settings))
+
+    def _show_engine(self) -> None:
+        """The status line for the chosen engine: our network needs no check; Ollama is asked in the background."""
+        if self.engine.currentData() == "ollama":
+            self._check_local_ai()
+        else:
+            self.ai_status.setText(tr("✓ Tollgate’s own neural network makes the questions: built in, works without "
+                                      "Ollama. “Check” tells whether Ollama is ready, if you want to switch."))
 
     def _download_model(self) -> None:
         settings = replace(self.c.settings, local_model=self.local_model.text().strip())
@@ -260,7 +287,9 @@ class SettingsPage(QWidget):
     def load(self) -> None:
         s = self.c.settings
         self.language.setCurrentIndex(max(0, self.language.findData(s.ui_language or i18n.current())))
-        self.use_local.setChecked(s.use_local_ai)
+        self.engine.blockSignals(True)      # the status line is shown once, at the end
+        self.engine.setCurrentIndex(max(0, self.engine.findData(s.ai_engine)))
+        self.engine.blockSignals(False)
         self.ai_on_battery.setChecked(s.ai_on_battery)
         self.local_model.setText(s.local_model)
         self.folder.setText(s.study_folder)
@@ -269,6 +298,8 @@ class SettingsPage(QWidget):
         self.cooldown.setValue(s.cooldown_minutes)
         self.timer.setValue(s.timer_seconds)
         self.skips.setValue(s.skips_per_day)
+        self.lock.setChecked(s.lock_until_answered)
+        self.lock_wrong.setValue(s.lock_after_wrong)
         self.difficulty.setCurrentIndex(max(0, self.difficulty.findData(s.difficulty)))
         self.choice_ratio.setValue(round(s.choice_ratio * 100))
         self.per_chunk.setValue(s.questions_per_chunk)
@@ -278,12 +309,12 @@ class SettingsPage(QWidget):
         self.api_key.setText(s.api_key)
         self.model.setText(s.model)
         self.saved.setText("")
-        self._check_local_ai()
+        self._show_engine()
 
     def _save(self) -> None:
         self.c.update_settings(
             ui_language=self.language.currentData(),
-            use_local_ai=self.use_local.isChecked(),
+            ai_engine=self.engine.currentData(),
             ai_on_battery=self.ai_on_battery.isChecked(),
             local_model=self.local_model.text().strip() or DEFAULT_LOCAL_MODEL,
             study_folder=self.folder.text().strip() or self.c.settings.study_folder,
@@ -292,6 +323,8 @@ class SettingsPage(QWidget):
             cooldown_minutes=self.cooldown.value(),
             timer_seconds=self.timer.value(),
             skips_per_day=self.skips.value(),
+            lock_until_answered=self.lock.isChecked(),
+            lock_after_wrong=self.lock_wrong.value(),
             difficulty=self.difficulty.currentData(),
             choice_ratio=self.choice_ratio.value() / 100,
             questions_per_chunk=self.per_chunk.value(),

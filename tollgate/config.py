@@ -15,6 +15,8 @@ from .difficulty import MODES
 # app for testers, so they only have to type their access code.
 DEFAULT_SERVER_URL = ""
 
+ENGINES = ("neural", "ollama")     # Settings.ai_engine
+
 DEFAULT_TRIGGERS = [
     "youtube",
     "reddit",
@@ -64,6 +66,11 @@ class Settings:
     cooldown_minutes: int = 10       # free time after a toll before the next one
     timer_seconds: int = 30          # answer within this time for a speed bonus
     skips_per_day: int = 3
+    lock_until_answered: bool = True     # after Skip, "I don't know" or an empty answer the site stays locked: the next
+                                         # toll comes at once, until a question is answered correctly
+    lock_after_wrong: int = 3        # this many wrong answers in a row on a site's toll lock the sites too (0 = never)
+    wrong_in_row: int = 0            # wrong answers in a row on sites' tolls so far (a correct one starts it again)
+    locked: bool = False             # that lock is on now (kept across restarts)
     choice_ratio: float = 0.5        # share of new questions that are 4-option tests
     difficulty: str = "adaptive"     # adaptive | easy | medium | hard: which questions tolls ask (difficulty.py)
     adaptive_level: int = 1          # adaptive mode: the level asked now (1 easy, 2 medium, 3 hard)
@@ -75,7 +82,8 @@ class Settings:
     disabled_sources: list[str] = field(default_factory=list)   # material paths (files, combined folders, demo)
                                                                 # whose questions are not asked; kept by path because
                                                                 # regenerating a file replaces its database row
-    use_local_ai: bool = True        # free questions through Ollama when it is installed
+    ai_engine: str = "neural"        # who makes questions: "neural" (Tollgate's own network, built in, the default)
+                                     # or "ollama" (local AI, when it is installed); a Claude key or code goes first
     ai_on_battery: bool = False      # a laptop on battery makes no new AI questions (they wait for the charger)
     local_model: str = DEFAULT_LOCAL_MODEL
     ollama_url: str = "http://localhost:11434"
@@ -93,7 +101,6 @@ class Settings:
             settings = cls()
             model = hardware.recommended_model()      # a laptop with 8 GB gets the small model, not a frozen PC
             settings.local_model = model or hardware.MODEL_SMALL
-            settings.use_local_ai = model is not None
             settings.save()
             return settings
         try:
@@ -104,6 +111,8 @@ class Settings:
         settings = cls(**{k: v for k, v in data.items() if k in known})
         if not settings.server_url:
             settings.server_url = DEFAULT_SERVER_URL
+        if settings.ai_engine not in ENGINES:
+            settings.ai_engine = "neural"
         if settings.difficulty not in MODES:
             settings.difficulty = "adaptive"
         if settings.adaptive_level not in (1, 2, 3):
