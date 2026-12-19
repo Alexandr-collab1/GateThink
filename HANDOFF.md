@@ -65,7 +65,7 @@
 │   ├── app.py (/health, /v1/status, /v1/generate, /v1/grade), codes.py (SQLite), manage.py (CLI), Dockerfile
 ├── packaging/build.py, launcher.py   # PyInstaller → dist/Tollgate-<ver>-<os>.zip
 ├── scripts/fix-ollama.sh            # ремонт служби Ollama на ПК користувача (запускати через sudo)
-├── .github/workflows/build.yml       # збірка для Windows і Linux через GitHub Actions (ще не запускалася)
+├── .github/workflows/build.yml       # збірка Windows і Linux через GitHub Actions: Run workflow / push у main → Artifacts; тег v* → ще й чернетка Release (19.12 оновлено, на GitHub ще не перевірено)
 ├── scripts/train_neural.py   # навчання власної мережі на SQuAD (numpy, лише для розробника)
 ├── tests/                    # test_core, test_server, test_local_ai, test_difficulty, test_sources, test_quality, test_i18n, test_neural — 182 тести, усі OK
 ├── README.md, TESTERS.md, TESTERS.uk.md, SERVER.md, run.sh, requirements.txt
@@ -202,7 +202,7 @@
 
 1. Користувач має запустити `sudo bash scripts/fix-ollama.sh`. Потім перевір `systemctl is-active ollama` і `ollama list`.
 2. Якість: граматика й дистрактори (п. 6). Можна спробувати більшу модель (4B), коли на диску з'явиться місце. Перевіряти тільки реальним прогоном, а не моками.
-3. Git: репозиторій створено (гілка `main`, перший коміт). Далі GitHub (безкоштовно; `gh` не встановлено, потрібен акаунт користувача) → Actions → Windows-zip → GitHub Releases. Потім роздати тестерам [TESTERS.uk.md](TESTERS.uk.md) / [TESTERS.md](TESTERS.md), замінивши `[ВАШ КОНТАКТ]` / `[YOUR CONTACT]`.
+3. Git: репозиторій створено (гілка `main`, перший коміт). Remote: `github.com/Alexandr-collab1/GateThink` (публічний). Пушить лише користувач: у Claude немає облікових даних git, `gh` не встановлено. Workflow ставить і `server/requirements.txt` (для `tests/test_server.py`), а для тестів на Windows підміняє `APPDATA`. Реліз: `git tag v<версія> && git push origin v<версія>` → чернетка Release з обома zip. Потім роздати тестерам [TESTERS.uk.md](TESTERS.uk.md) / [TESTERS.md](TESTERS.md), замінивши `[ВАШ КОНТАКТ]` / `[YOUR CONTACT]`.
 4. Ідеї на потім: режим іспиту («бос», є в дизайні B); FSRS замість SM-2; підтримка Wayland (через розширення браузера); менша збірка (виключити numpy тощо); форма відгуків; монетизація (підписка) лише після відгуків тестерів.
 
 ## 9. Корисні команди
